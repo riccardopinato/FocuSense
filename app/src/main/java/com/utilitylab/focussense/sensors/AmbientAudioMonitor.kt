@@ -19,11 +19,12 @@ class AmbientAudioMonitor(private val context: Context) {
     private val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channel, encoding)
         .coerceAtLeast(sampleRate / 2)
 
+    private val recorderLock = Any()
     @Volatile private var running = false
     @Volatile var currentDbfs: Float = -90f
         private set
 
-    private var audioRecord: AudioRecord? = null
+    @Volatile private var audioRecord: AudioRecord? = null
     private var worker: Thread? = null
 
     val available: Boolean
@@ -33,8 +34,10 @@ class AmbientAudioMonitor(private val context: Context) {
         get() = running
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun start(): Boolean {
         if (running) return true
+        stop()
         if (!available) return false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw SecurityException("RECORD_AUDIO non concesso")
@@ -50,19 +53,53 @@ class AmbientAudioMonitor(private val context: Context) {
                 recorder.release()
                 false
             } else {
-                audioRecord = recorder
-                running = true
+                synchronized(recorderLock) {
+                    audioRecord = recorder
+                    running = true
+                }
                 worker = thread(name = "FocusSense-Audio", start = true) {
                     val buffer = ShortArray(minBuffer / 2)
-                    while (running) {
-                        val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(0)
-                        if (read > 0) currentDbfs = rmsToDbfs(buffer, read)
+                    try {
+                        var emptyReads = 0
+                        while (running && audioRecord === recorder) {
+                            val read = recorder.read(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read == 0) {
+                                if (++emptyReads >= 10) break
+                                Thread.sleep(20)
+                                continue
+                            }
+                            emptyReads = 0
+                            val dbfs = rmsToDbfs(buffer, read)
+                            synchronized(recorderLock) {
+                                if (running && audioRecord === recorder) currentDbfs = dbfs
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Permission revocation or recorder failure: stop sampling.
+                    } finally {
+                        buffer.fill(0)
+                        synchronized(recorderLock) {
+                            if (audioRecord === recorder) {
+                                audioRecord = null
+                                running = false
+                                currentDbfs = -90f
+                                stopRecorder(recorder)
+                                runCatching { recorder.release() }
+                            }
+                        }
                     }
                 }
                 true
             }
         } catch (_: Throwable) {
-            runCatching { recorder.release() }
+            synchronized(recorderLock) {
+                if (audioRecord === recorder) audioRecord = null
+                running = false
+                currentDbfs = -90f
+                stopRecorder(recorder)
+                runCatching { recorder.release() }
+            }
             false
         }
     }
@@ -84,19 +121,24 @@ class AmbientAudioMonitor(private val context: Context) {
         }
     }.getOrNull()
 
+    @Synchronized
     fun stop() {
-        running = false
-        val recorder = audioRecord
-        if (recorder != null) {
-            runCatching {
-                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
-            }
+        val recorder = synchronized(recorderLock) {
+            running = false
+            currentDbfs = -90f
+            audioRecord.also { audioRecord = null }
         }
+        // Do not hold recorderLock while waiting for the worker's finally block.
+        if (recorder != null) stopRecorder(recorder)
         runCatching { worker?.join(750) }
         runCatching { recorder?.release() }
         worker = null
-        audioRecord = null
-        currentDbfs = -90f
+    }
+
+    private fun stopRecorder(recorder: AudioRecord) {
+        runCatching {
+            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+        }
     }
 
     private fun rmsToDbfs(buffer: ShortArray, size: Int): Float {
