@@ -249,7 +249,7 @@ class FocusSessionService : Service() {
     }
 
     private fun currentAvailability(): SensorAvailability =
-        sensors.availability.copy(microphone = audioActive)
+        sensors.availability.copy(microphone = audioActive && audio.active)
 
     private fun buildSnapshot(): LiveSensorSnapshot {
         val noise = audio.currentDbfs

@@ -23,7 +23,7 @@ class AmbientAudioMonitor(private val context: Context) {
     @Volatile var currentDbfs: Float = -90f
         private set
 
-    private var audioRecord: AudioRecord? = null
+    @Volatile private var audioRecord: AudioRecord? = null
     private var worker: Thread? = null
 
     val available: Boolean
@@ -33,8 +33,10 @@ class AmbientAudioMonitor(private val context: Context) {
         get() = running
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun start(): Boolean {
         if (running) return true
+        stop()
         if (!available) return false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw SecurityException("RECORD_AUDIO non concesso")
@@ -54,9 +56,29 @@ class AmbientAudioMonitor(private val context: Context) {
                 running = true
                 worker = thread(name = "FocusSense-Audio", start = true) {
                     val buffer = ShortArray(minBuffer / 2)
-                    while (running) {
-                        val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(0)
-                        if (read > 0) currentDbfs = rmsToDbfs(buffer, read)
+                    try {
+                        var emptyReads = 0
+                        while (running && audioRecord === recorder) {
+                            val read = recorder.read(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read == 0) {
+                                if (++emptyReads >= 10) break
+                                Thread.sleep(20)
+                                continue
+                            }
+                            emptyReads = 0
+                            if (running && audioRecord === recorder) {
+                                currentDbfs = rmsToDbfs(buffer, read)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Permission revocation or recorder failure: stop sampling.
+                    } finally {
+                        buffer.fill(0)
+                        if (audioRecord === recorder) {
+                            currentDbfs = -90f
+                            running = false
+                        }
                     }
                 }
                 true
@@ -84,9 +106,11 @@ class AmbientAudioMonitor(private val context: Context) {
         }
     }.getOrNull()
 
+    @Synchronized
     fun stop() {
         running = false
         val recorder = audioRecord
+        audioRecord = null
         if (recorder != null) {
             runCatching {
                 if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
