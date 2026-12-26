@@ -143,4 +143,75 @@ class GamificationEngineTest {
         assertEquals(0, result.validSessions)
         assertEquals(0, result.totalCores)
     }
+
+    @Test
+    fun localWeekResetsOnMondayWithoutLosingHistoricalProgress() {
+        val sunday = LocalDate.of(2026, 12, 27)
+        val monday = sunday.plusDays(1)
+        val sessions = listOf(session(1, sunday, 20))
+
+        val sundayResult = GamificationEngine.build(sessions, zoneId = zone, today = sunday)
+        val mondayResult = GamificationEngine.build(sessions, zoneId = zone, today = monday)
+        val tuesdayResult = GamificationEngine.build(sessions, zoneId = zone, today = monday.plusDays(1))
+
+        assertEquals(sunday.minusDays(6), sundayResult.weekly.weekStart)
+        assertEquals(1, sundayResult.weekly.validSessions)
+        assertEquals(20, sundayResult.weekly.validMinutes)
+        assertEquals(monday, mondayResult.weekly.weekStart)
+        assertEquals(0, mondayResult.weekly.validSessions)
+        assertEquals(0, mondayResult.weekly.validMinutes)
+        assertEquals(1, mondayResult.currentStreak)
+        assertEquals(0, tuesdayResult.currentStreak)
+        assertEquals(1, tuesdayResult.bestStreak)
+        assertEquals(sundayResult.totalCores, tuesdayResult.totalCores)
+        assertEquals(sundayResult.level, tuesdayResult.level)
+    }
+
+    @Test
+    fun futureLocalDatesDoNotInflateContinuityOrWeeklyGoals() {
+        val today = LocalDate.of(2026, 12, 21)
+        val result = GamificationEngine.build(
+            sessions = listOf(
+                session(1, today.minusDays(2), 20),
+                session(2, today.plusDays(1), 30),
+                session(3, today.plusDays(2), 30),
+                session(4, today.plusDays(3), 30)
+            ),
+            zoneId = zone,
+            today = today
+        )
+        assertEquals(0, result.currentStreak)
+        assertEquals(1, result.bestStreak)
+        assertEquals(0, result.weekly.validSessions)
+        assertEquals(0, result.weekly.validMinutes)
+        assertTrue(ProgressBadge.THREE_DAY_STREAK !in result.unlockedBadges)
+    }
+
+    @Test
+    fun continuityUsesSelectedZoneAtCivilWeekBoundary() {
+        val sunday = LocalDate.of(2026, 12, 27)
+        val monday = sunday.plusDays(1)
+        val start = sunday.atTime(23, 30).atZone(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        val record = session(1, sunday, 20).copy(startedAt = start, endedAt = start + 20 * 60_000L)
+        val utc = GamificationEngine.build(listOf(record), zoneId = ZoneId.of("UTC"), today = monday)
+        val rome = GamificationEngine.build(listOf(record), zoneId = zone, today = monday)
+        assertEquals(0, utc.weekly.validSessions)
+        assertEquals(1, rome.weekly.validSessions)
+        assertEquals(20, rome.weekly.validMinutes)
+    }
+
+    @Test
+    fun onlyCompletedValidSessionsCountForContinuityAndWeek() {
+        val today = LocalDate.of(2026, 12, 21)
+        val sessions = listOf(
+            session(1, today.minusDays(1), 20, status = SessionStatus.ABANDONED),
+            session(2, today, 9),
+            session(3, today, 20, status = SessionStatus.INTERRUPTED)
+        )
+        val result = GamificationEngine.build(sessions, zoneId = zone, today = today)
+        assertEquals(0, result.currentStreak)
+        assertEquals(0, result.bestStreak)
+        assertEquals(0, result.weekly.validSessions)
+        assertEquals(0, result.weekly.validMinutes)
+    }
 }
