@@ -8,6 +8,7 @@ import com.utilitylab.focussense.domain.WeeklyProgress
 import com.utilitylab.focussense.ui.theme.FocuSenseCyan
 import com.utilitylab.focussense.ui.theme.FocuSenseGreen
 import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun WeeklyGoalsCard(
@@ -20,8 +21,17 @@ fun WeeklyGoalsCard(
     ) {
         NeonSectionHeader(
             title = "Obiettivi settimanali",
-            subtitle = if (weekly.complete) "Settimana completata" else "Continua con costanza"
+            subtitle = if (weekly.complete) "Obiettivi raggiunti" else "Riepilogo facoltativo"
         )
+
+        weekly.weekStart?.let { monday ->
+            val dateFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+            Text(
+                "${monday.format(dateFormat)} – ${monday.plusDays(6).format(dateFormat)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = FocuSenseTextMuted
+            )
+        }
 
         Text(
             "${weekly.validSessions}/${weekly.sessionGoal} sessioni",
@@ -43,7 +53,8 @@ fun WeeklyGoalsCard(
             )
         } else {
             Text(
-                "Il progresso viene calcolato solo sulle sessioni valide.",
+                if (weekly.validSessions == 0) "Nessuna sessione completata valida questa settimana. Il tuo storico rimane disponibile."
+                    else "Contano le sessioni completate di almeno 10 minuti; la settimana riparte il lunedì.",
                 style = MaterialTheme.typography.bodySmall,
                 color = FocuSenseTextMuted
             )

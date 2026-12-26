@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,6 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.utilitylab.focussense.data.local.FocusSessionEntity
@@ -73,8 +76,26 @@ fun SanctuaryScreen(vm: MainViewModel) {
             )
         }
 
-        item { ProgressCard(progress) }
-        item { WeeklyGoalsCard(progress.weekly) }
+        item {
+            NeonCard(modifier = Modifier.fillMaxWidth(), accent = FocuSenseCyan) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Serie e obiettivi settimanali", style = MaterialTheme.typography.titleMedium)
+                        Text("Facoltativi. Puoi nasconderli senza perdere lo storico o i Core.",
+                            style = MaterialTheme.typography.bodySmall, color = FocuSenseTextMuted)
+                    }
+                    Switch(
+                        checked = prefs.continuityFeedbackEnabled,
+                        onCheckedChange = vm::setContinuityFeedbackEnabled,
+                        modifier = Modifier.semantics { contentDescription = "Serie e obiettivi settimanali" }
+                    )
+                }
+            }
+        }
+        item { ProgressCard(progress, showContinuity = prefs.continuityFeedbackEnabled) }
+        if (prefs.continuityFeedbackEnabled) {
+            item { WeeklyGoalsCard(progress.weekly) }
+        }
 
         item {
             NeonCard(
@@ -119,7 +140,7 @@ fun SanctuaryScreen(vm: MainViewModel) {
             )
         }
 
-        item {
+        if (prefs.continuityFeedbackEnabled) item {
             NeonCard(
                 modifier = Modifier.fillMaxWidth(),
                 accent = FocuSenseCyan
@@ -172,6 +193,7 @@ fun SanctuaryScreen(vm: MainViewModel) {
         item {
             BadgesGrid(
                 unlocked = progress.unlockedBadges,
+                showContinuity = prefs.continuityFeedbackEnabled,
                 modifier = Modifier.fillMaxWidth()
             )
         }

@@ -1,5 +1,8 @@
 package com.utilitylab.focussense.domain
 
+import java.time.LocalDate
+import java.time.ZoneId
+
 enum class ProgressBadge(
     val title: String,
     val description: String
@@ -67,7 +70,8 @@ data class WeeklyProgress(
     val validSessions: Int = 0,
     val validMinutes: Int = 0,
     val sessionGoal: Int = 5,
-    val minuteGoal: Int = 150
+    val minuteGoal: Int = 150,
+    val weekStart: LocalDate? = null
 ) {
     val sessionProgress: Float
         get() = if (sessionGoal <= 0) 1f
@@ -79,6 +83,16 @@ data class WeeklyProgress(
 
     val complete: Boolean
         get() = validSessions >= sessionGoal && validMinutes >= minuteGoal
+}
+
+/** One consistent local calendar snapshot for a progress calculation. */
+data class ContinuityCalendar(val zoneId: ZoneId, val today: LocalDate) {
+    companion object {
+        fun current(): ContinuityCalendar {
+            val zoneId = ZoneId.systemDefault()
+            return ContinuityCalendar(zoneId, LocalDate.now(zoneId))
+        }
+    }
 }
 
 data class LevelProgress(

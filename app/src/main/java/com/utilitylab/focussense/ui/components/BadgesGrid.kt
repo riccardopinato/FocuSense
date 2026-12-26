@@ -16,18 +16,22 @@ import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
 @Composable
 fun BadgesGrid(
     unlocked: Set<ProgressBadge>,
+    showContinuity: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val visibleBadges = ProgressBadge.entries.filter { showContinuity || it !in setOf(
+        ProgressBadge.THREE_DAY_STREAK, ProgressBadge.SEVEN_DAY_STREAK, ProgressBadge.CONSISTENT_WEEK
+    ) }
     Column(
         modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         NeonSectionHeader(
             title = "Traguardi",
-            subtitle = "${unlocked.size}/${ProgressBadge.entries.size} sbloccati"
+            subtitle = "${visibleBadges.count { it in unlocked }}/${visibleBadges.size} sbloccati"
         )
 
-        ProgressBadge.entries.forEach { badge ->
+        visibleBadges.forEach { badge ->
             val isUnlocked = badge in unlocked
 
             NeonCard(

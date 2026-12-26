@@ -14,22 +14,24 @@ import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
 @Composable
 fun ProgressCard(
     progress: GamificationProgress,
+    showContinuity: Boolean,
     modifier: Modifier = Modifier
 ) {
     NeonCard(
         modifier = modifier.fillMaxWidth(),
         accent = FocuSenseGreen
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            NeonSectionHeader(
-                title = "Livello ${progress.level.level}",
-                subtitle = "${progress.level.totalXp} XP"
-            )
+        NeonSectionHeader(
+            title = "Livello ${progress.level.level}",
+            subtitle = "${progress.level.totalXp} XP"
+        )
+        if (showContinuity) {
             Text(
-                "${progress.currentStreak} giorni",
+                when (progress.currentStreak) {
+                    0 -> "Nessuna serie attiva"
+                    1 -> "Serie attuale: 1 giorno"
+                    else -> "Serie attuale: ${progress.currentStreak} giorni"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = FocuSenseGreen
             )
@@ -46,12 +48,19 @@ fun ProgressCard(
             color = FocuSenseTextMuted
         )
 
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("Serie migliore", color = FocuSenseTextMuted)
-            Text("${progress.bestStreak} giorni")
+        if (showContinuity) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Serie migliore", color = FocuSenseTextMuted)
+                Text(if (progress.bestStreak == 1) "1 giorno" else "${progress.bestStreak} giorni")
+            }
+            Text(
+                "La serie conta i giorni locali consecutivi in cui hai iniziato sessioni poi completate di almeno 10 minuti; una pausa non cancella i tuoi Core.",
+                style = MaterialTheme.typography.bodySmall,
+                color = FocuSenseTextMuted
+            )
         }
 
         Row(
