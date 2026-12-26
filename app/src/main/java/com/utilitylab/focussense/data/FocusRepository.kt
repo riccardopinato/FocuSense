@@ -52,7 +52,8 @@ class FocusRepository(private val db: AppDatabase) {
         postureReminderCount: Int = 0,
         profile: PersonalFocusProfile = PersonalFocusProfile.generic(),
         availability: SensorAvailability = SensorAvailability(true, true, true, true),
-        runtime: FocusRuntimeSnapshot = FocusRuntimeSnapshot(),
+        runtime: FocusRuntimeSnapshot,
+        stoppedAt: Long,
         requestedStatus: SessionStatus = SessionStatus.COMPLETED
     ) {
         val session = db.focusSessionDao().getById(sessionId) ?: return
@@ -63,16 +64,15 @@ class FocusRepository(private val db: AppDatabase) {
             availability = availability,
             weights = profile.weights
         )
-        val end = System.currentTimeMillis()
-        val actualSeconds = ((end - session.startedAt) / 1000L).coerceAtLeast(0)
-        val completionRatio = if (session.plannedDurationMinutes <= 0) 1f
-        else actualSeconds.toFloat() / (session.plannedDurationMinutes * 60L)
-
-        val finalStatus = when {
-            requestedStatus == SessionStatus.INTERRUPTED -> SessionStatus.INTERRUPTED
-            requestedStatus == SessionStatus.COMPLETED || completionRatio >= .90f -> SessionStatus.COMPLETED
-            else -> SessionStatus.ABANDONED
-        }
+        // The service captures elapsed realtime at stop, before storage I/O.
+        // Wall-clock timestamps are kept only for history/calendar presentation.
+        val end = FocusSessionTiming.wallEndTimestamp(session.startedAt, stoppedAt)
+        val actualSeconds = FocusSessionTiming.storedDurationSeconds(runtime)
+        val finalStatus = FocusSessionTiming.completionStatus(
+            requestedStatus = requestedStatus,
+            actualSeconds = actualSeconds,
+            plannedSeconds = session.plannedDurationMinutes * 60L
+        )
 
         val integrity = FocusIntegrityEngine.calculate(
             elapsedSeconds = actualSeconds,

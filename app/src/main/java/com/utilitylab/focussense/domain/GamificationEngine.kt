@@ -39,6 +39,7 @@ object GamificationEngine {
 
         val activeDays = completed
             .map { dateOf(it.startedAt, zoneId) }
+            .filter { !it.isAfter(today) }
             .distinct()
             .sorted()
 
@@ -188,7 +189,7 @@ object GamificationEngine {
 
         val weeklySessions = valid.filter {
             val date = dateOf(it.startedAt, zoneId)
-            !date.isBefore(monday) && date.isBefore(nextMonday)
+            !date.isBefore(monday) && date.isBefore(nextMonday) && !date.isAfter(today)
         }
 
         return WeeklyProgress(
@@ -197,7 +198,8 @@ object GamificationEngine {
                 (it.actualDurationSeconds / 60L).toInt()
             },
             sessionGoal = goals.sessionGoal.coerceIn(1, 50),
-            minuteGoal = goals.minuteGoal.coerceIn(10, 5000)
+            minuteGoal = goals.minuteGoal.coerceIn(10, 5000),
+            weekStart = monday
         )
     }
 

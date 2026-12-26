@@ -15,6 +15,7 @@ import com.utilitylab.focussense.domain.BestConditionsEngine
 import com.utilitylab.focussense.domain.BestConditionsProfile
 import com.utilitylab.focussense.domain.ContextAnalytics
 import com.utilitylab.focussense.domain.ContextAnalyticsEngine
+import com.utilitylab.focussense.domain.ContinuityCalendar
 import com.utilitylab.focussense.domain.EnvironmentMatch
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.GamificationEngine
@@ -33,7 +34,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -78,18 +82,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ContextAnalytics()
         )
 
+    // Cold flow: only runs while the progress screen is subscribed, and only
+    // emits when the civil date or local timezone actually changes.
+    private val continuityCalendar = flow {
+        while (true) {
+            emit(ContinuityCalendar.current())
+            delay(30_000L)
+        }
+    }.distinctUntilChanged()
+
     val gamificationProgress: StateFlow<GamificationProgress> = combine(
         sessions,
         personalProfile,
-        preferences
-    ) { sessionList, profile, prefs ->
+        preferences,
+        continuityCalendar
+    ) { sessionList, profile, prefs, calendar ->
         GamificationEngine.build(
             sessions = sessionList,
             profile = profile,
             goals = WeeklyGoalSettings(
                 sessionGoal = prefs.weeklySessionGoal,
                 minuteGoal = prefs.weeklyMinuteGoal
-            )
+            ),
+            zoneId = calendar.zoneId,
+            today = calendar.today
         )
     }.stateIn(
         viewModelScope,
@@ -236,6 +252,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPostureReminder(enabled: Boolean, minutes: Int) {
         viewModelScope.launch { app.preferences.setPostureReminder(enabled, minutes) }
+    }
+
+    fun setContinuityFeedbackEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setContinuityFeedbackEnabled(enabled)
+        }
     }
 
     fun setWeeklyGoals(sessionGoal: Int, minuteGoal: Int) {

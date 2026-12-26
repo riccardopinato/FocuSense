@@ -18,6 +18,7 @@ import com.utilitylab.focussense.domain.FocusCoreStage
 import com.utilitylab.focussense.domain.FocusIntegrityEngine
 import com.utilitylab.focussense.domain.FocusRuntimeSnapshot
 import com.utilitylab.focussense.domain.FocusScoreEngine
+import com.utilitylab.focussense.domain.FocusSessionTiming
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
@@ -82,6 +83,7 @@ class FocusSessionService : Service() {
     private var wasDistracted = false
     private var lastPickupSecond = Long.MIN_VALUE / 4
     private var lastPersistSecond = -1L
+    private var lastObservedSecond = 0L
 
     private val app: FocusSenseApp get() = application as FocusSenseApp
 
@@ -134,6 +136,7 @@ class FocusSessionService : Service() {
         wasDistracted = false
         lastPickupSecond = Long.MIN_VALUE / 4
         lastPersistSecond = -1L
+        lastObservedSecond = 0L
 
         SensorStateBus.clearError()
         SensorStateBus.setActiveSession(id)
@@ -170,11 +173,12 @@ class FocusSessionService : Service() {
 
         sessionJob = scope.launch {
             while (isActive && !stopping) {
-                val elapsed =
-                    ((SystemClock.elapsedRealtime() - startedRealtime) / 1000L)
-                        .coerceAtLeast(0L)
+                val elapsed = elapsedForSession()
 
-                updateBehavior(elapsed)
+                if (FocusSessionTiming.shouldObserve(lastObservedSecond, elapsed)) {
+                    updateBehavior(elapsed)
+                    lastObservedSecond = elapsed
+                }
 
                 val snapshot = buildSnapshot()
                 val runtime = buildRuntime(elapsed)
@@ -211,6 +215,18 @@ class FocusSessionService : Service() {
             }
         }
     }
+
+    private fun elapsedForSession(): Long = FocusSessionTiming.elapsedSeconds(
+        startedRealtimeMs = startedRealtime,
+        nowRealtimeMs = SystemClock.elapsedRealtime(),
+        plannedSeconds = plannedSeconds
+    )
+
+    private fun finalRuntimeSnapshot(): FocusRuntimeSnapshot =
+        SensorStateBus.runtime.value.copy(
+            elapsedSeconds = elapsedForSession(),
+            plannedSeconds = plannedSeconds
+        )
 
     private fun updateBehavior(elapsed: Long) {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -249,7 +265,7 @@ class FocusSessionService : Service() {
     }
 
     private fun currentAvailability(): SensorAvailability =
-        sensors.availability.copy(microphone = audioActive)
+        sensors.availability.copy(microphone = audioActive && audio.active)
 
     private fun buildSnapshot(): LiveSensorSnapshot {
         val noise = audio.currentDbfs
@@ -343,10 +359,11 @@ class FocusSessionService : Service() {
         stopping = true
 
         val id = sessionId
+        val stoppedAt = System.currentTimeMillis()
+        val runtime = finalRuntimeSnapshot()
         val availability =
             if (::sensors.isInitialized) currentAvailability()
             else SensorAvailability()
-        val runtime = SensorStateBus.runtime.value
 
         sessionJob?.cancel()
         postureJob?.cancel()
@@ -366,6 +383,7 @@ class FocusSessionService : Service() {
                         profile = personalProfile,
                         availability = availability,
                         runtime = runtime,
+                        stoppedAt = stoppedAt,
                         requestedStatus = requestedStatus
                     )
                 }.onFailure {
@@ -518,10 +536,11 @@ class FocusSessionService : Service() {
     override fun onDestroy() {
         val unexpected = sessionId > 0 && !stopping
         val id = sessionId
+        val stoppedAt = System.currentTimeMillis()
+        val runtime = finalRuntimeSnapshot()
         val availability =
             if (::sensors.isInitialized) currentAvailability()
             else SensorAvailability()
-        val runtime = SensorStateBus.runtime.value
 
         sessionJob?.cancel()
         postureJob?.cancel()
@@ -539,6 +558,7 @@ class FocusSessionService : Service() {
                             profile = personalProfile,
                             availability = availability,
                             runtime = runtime,
+                            stoppedAt = stoppedAt,
                             requestedStatus = SessionStatus.INTERRUPTED
                         )
                     }

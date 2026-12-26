@@ -21,6 +21,7 @@ data class AppPreferences(
     val premiumCached: Boolean = false,
     val postureReminderMinutes: Int = 30,
     val postureReminderEnabled: Boolean = false,
+    val continuityFeedbackEnabled: Boolean = false,
     val weeklySessionGoal: Int = 5,
     val weeklyMinuteGoal: Int = 150,
     val googleUniqueId: String = "",
@@ -40,6 +41,7 @@ class UserPreferences(private val context: Context) {
         val premiumCached = booleanPreferencesKey("premium_cached")
         val postureReminder = intPreferencesKey("posture_reminder_minutes")
         val postureEnabled = booleanPreferencesKey("posture_reminder_enabled")
+        val continuityFeedbackEnabled = booleanPreferencesKey("continuity_feedback_enabled")
         val weeklySessionGoal = intPreferencesKey("weekly_session_goal")
         val weeklyMinuteGoal = intPreferencesKey("weekly_minute_goal")
         val googleUniqueId = stringPreferencesKey("google_unique_id")
@@ -77,6 +79,10 @@ class UserPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setContinuityFeedbackEnabled(enabled: Boolean) {
+        context.focusSenseDataStore.edit { it[Keys.continuityFeedbackEnabled] = enabled }
+    }
+
     suspend fun setWeeklyGoals(sessionGoal: Int, minuteGoal: Int) {
         context.focusSenseDataStore.edit {
             it[Keys.weeklySessionGoal] = sessionGoal.coerceIn(1, 50)
@@ -110,6 +116,7 @@ class UserPreferences(private val context: Context) {
         premiumCached = this[Keys.premiumCached] ?: false,
         postureReminderMinutes = this[Keys.postureReminder] ?: 30,
         postureReminderEnabled = this[Keys.postureEnabled] ?: false,
+        continuityFeedbackEnabled = this[Keys.continuityFeedbackEnabled] ?: false,
         weeklySessionGoal = this[Keys.weeklySessionGoal] ?: 5,
         weeklyMinuteGoal = this[Keys.weeklyMinuteGoal] ?: 150,
         googleUniqueId = this[Keys.googleUniqueId].orEmpty(),
