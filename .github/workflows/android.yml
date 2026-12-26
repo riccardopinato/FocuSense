@@ -175,7 +175,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Prepare QA artifacts only
+      - name: Verify QA release artifacts are unsigned; retain metadata only
         if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true) }}
         shell: bash
         run: |
@@ -194,7 +194,7 @@ jobs:
               artifact = outputs[0]
               with zipfile.ZipFile(artifact) as archive:
                   if any(re.fullmatch(r'META-INF/(SIG-[^/]+|[^/]+\.(SF|RSA|DSA|EC))', n, re.I) for n in archive.namelist()):
-                      raise SystemExit(f'Refusing QA upload with JAR signing metadata: {artifact.name}')
+                      raise SystemExit(f'Refusing QA validation with JAR signing metadata: {artifact.name}')
                   offset = archive.start_dir
               if pattern == '*.apk':
                   with artifact.open('rb') as binary:
@@ -204,20 +204,18 @@ jobs:
                               raise SystemExit(f'Refusing QA upload with APK signing block: {artifact.name}')
           PY
           mkdir -p dist
-          cp app/build/outputs/apk/debug/*.apk dist/
-          cp app/build/outputs/apk/release/*.apk dist/
-          cp app/build/outputs/bundle/release/*.aab dist/
-          (
-            cd dist
-            sha256sum * > SHA256SUMS.txt
-            ls -lh > FILE_SIZES.txt
-          )
+          sha256sum app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab > dist/SHA256SUMS.txt
+          ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab > dist/FILE_SIZES.txt
+          git rev-parse HEAD > dist/SOURCE_SHA.txt
 
-      - name: Upload QA Android artifacts only
+      - name: Upload QA Android metadata only
         if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true) }}
         uses: actions/upload-artifact@v7
         with:
-          name: FocuSense-QA-debug-and-unsigned-release-${{ github.sha }}
-          path: dist/
+          name: FocuSense-QA-metadata-${{ github.sha }}
+          path: |
+            dist/SHA256SUMS.txt
+            dist/FILE_SIZES.txt
+            dist/SOURCE_SHA.txt
           if-no-files-found: error
           retention-days: 30
