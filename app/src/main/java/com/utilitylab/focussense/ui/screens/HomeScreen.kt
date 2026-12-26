@@ -53,6 +53,7 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
     val progress by vm.gamificationProgress.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
     val active by vm.activeSessionId.collectAsStateWithLifecycle()
+    val admissionBusy by vm.sessionAdmissionBusy.collectAsStateWithLifecycle()
     val error by vm.sessionError.collectAsStateWithLifecycle()
     val localContext = LocalContext.current
     var showSessionSetup by remember { mutableStateOf(false) }
@@ -192,11 +193,11 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
                 )
             } else {
                 PermissionAwareStartButton(
-                    enabled = true,
-                    label = "Avvia Focus Core",
+                    enabled = !admissionBusy,
+                    label = if (admissionBusy) "Preparazione sessione…" else "Avvia Focus Core",
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    showSessionSetup = true
+                    if (!admissionBusy) showSessionSetup = true
                 }
             }
         }
