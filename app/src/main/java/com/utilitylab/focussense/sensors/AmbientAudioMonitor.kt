@@ -12,23 +12,36 @@ import kotlin.concurrent.thread
 import kotlin.math.log10
 import kotlin.math.sqrt
 
-class AmbientAudioMonitor(private val context: Context) {
-    private val sampleRate = 16_000
-    private val channel = AudioFormat.CHANNEL_IN_MONO
-    private val encoding = AudioFormat.ENCODING_PCM_16BIT
-    private val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channel, encoding)
-        .coerceAtLeast(sampleRate / 2)
+internal interface AmbientRecorder {
+    val recording: Boolean
+    fun startRecording()
+    fun read(buffer: ShortArray): Int
+    fun stop()
+    fun release()
+}
+internal interface AmbientAudioInput {
+    val available: Boolean
+    val permissionGranted: Boolean
+    val bufferShorts: Int
+    fun createRecorder(): AmbientRecorder?
+}
+
+class AmbientAudioMonitor internal constructor(
+    private val input: AmbientAudioInput,
+    private val pauseEmptyRead: () -> Unit = { Thread.sleep(20) },
+) {
+    constructor(context: Context) : this(AndroidAmbientAudioInput(context))
 
     private val recorderLock = Any()
     @Volatile private var running = false
     @Volatile var currentDbfs: Float = -90f
         private set
 
-    @Volatile private var audioRecord: AudioRecord? = null
+    @Volatile private var audioRecord: AmbientRecorder? = null
     private var worker: Thread? = null
 
     val available: Boolean
-        get() = context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)
+        get() = input.available
 
     val active: Boolean
         get() = running
@@ -39,17 +52,15 @@ class AmbientAudioMonitor(private val context: Context) {
         if (running) return true
         stop()
         if (!available) return false
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!input.permissionGranted) {
             throw SecurityException("RECORD_AUDIO non concesso")
         }
 
-        val recorder = createRecorder(MediaRecorder.AudioSource.UNPROCESSED)
-            ?: createRecorder(MediaRecorder.AudioSource.MIC)
-            ?: return false
+        val recorder = input.createRecorder() ?: return false
 
         return try {
             recorder.startRecording()
-            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            if (!recorder.recording) {
                 recorder.release()
                 false
             } else {
@@ -58,15 +69,15 @@ class AmbientAudioMonitor(private val context: Context) {
                     running = true
                 }
                 worker = thread(name = "FocusSense-Audio", start = true) {
-                    val buffer = ShortArray(minBuffer / 2)
+                    val buffer = ShortArray(input.bufferShorts)
                     try {
                         var emptyReads = 0
                         while (running && audioRecord === recorder) {
-                            val read = recorder.read(buffer, 0, buffer.size)
+                            val read = recorder.read(buffer)
                             if (read < 0) break
                             if (read == 0) {
                                 if (++emptyReads >= 10) break
-                                Thread.sleep(20)
+                                pauseEmptyRead()
                                 continue
                             }
                             emptyReads = 0
@@ -104,22 +115,6 @@ class AmbientAudioMonitor(private val context: Context) {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun createRecorder(source: Int): AudioRecord? = runCatching {
-        AudioRecord(
-            source,
-            sampleRate,
-            channel,
-            encoding,
-            minBuffer
-        ).let { recorder ->
-            if (recorder.state == AudioRecord.STATE_INITIALIZED) recorder
-            else {
-                recorder.release()
-                null
-            }
-        }
-    }.getOrNull()
 
     @Synchronized
     fun stop() {
@@ -135,9 +130,9 @@ class AmbientAudioMonitor(private val context: Context) {
         worker = null
     }
 
-    private fun stopRecorder(recorder: AudioRecord) {
+    private fun stopRecorder(recorder: AmbientRecorder) {
         runCatching {
-            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+            if (recorder.recording) recorder.stop()
         }
     }
 
@@ -151,4 +146,34 @@ class AmbientAudioMonitor(private val context: Context) {
         val rms = sqrt(sum / size).coerceAtLeast(1e-9)
         return (20.0 * log10(rms)).toFloat().coerceIn(-90f, 0f)
     }
+}
+
+private class AndroidAmbientAudioInput(private val context: Context) : AmbientAudioInput {
+    private val sampleRate = 16_000
+    private val channel = AudioFormat.CHANNEL_IN_MONO
+    private val encoding = AudioFormat.ENCODING_PCM_16BIT
+    private val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channel, encoding)
+        .coerceAtLeast(sampleRate / 2)
+    override val bufferShorts: Int get() = minBuffer / 2
+    override val available: Boolean
+        get() = context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)
+    override val permissionGranted: Boolean
+        get() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    override fun createRecorder(): AmbientRecorder? =
+        createRecorder(MediaRecorder.AudioSource.UNPROCESSED) ?: createRecorder(MediaRecorder.AudioSource.MIC)
+    @SuppressLint("MissingPermission")
+    private fun createRecorder(source: Int): AmbientRecorder? = runCatching {
+        AudioRecord(source, sampleRate, channel, encoding, minBuffer).let { recorder ->
+            if (recorder.state == AudioRecord.STATE_INITIALIZED) AndroidAmbientRecorder(recorder)
+            else { recorder.release(); null }
+        }
+    }.getOrNull()
+}
+
+private class AndroidAmbientRecorder(private val recorder: AudioRecord) : AmbientRecorder {
+    override val recording: Boolean get() = recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
+    override fun startRecording() = recorder.startRecording()
+    override fun read(buffer: ShortArray): Int = recorder.read(buffer, 0, buffer.size)
+    override fun stop() = recorder.stop()
+    override fun release() = recorder.release()
 }
