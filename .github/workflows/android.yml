@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sign_release:
+        description: 'Owner-approved signing check on main only; no binary uploaded'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,8 +52,12 @@ jobs:
           chmod +x gradlew scripts/size-report.sh
           ./gradlew --version
 
+      - name: Reject signing requests off main
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_release == true && github.ref != 'refs/heads/main'
+        run: exit 1
+
       - name: Configure permanent release signing
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -82,7 +91,12 @@ jobs:
       - name: Build debug
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Build release APK and AAB
+      - name: Build unsigned QA release APK and AAB without commercial Ads IDs
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true) }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Build signed release APK and AAB for verification only
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true
         env:
           FOCUSENSE_ADMOB_APP_ID: ${{ secrets.FOCUSENSE_ADMOB_APP_ID }}
           FOCUSENSE_ADMOB_BANNER_ID: ${{ secrets.FOCUSENSE_ADMOB_BANNER_ID }}
@@ -113,7 +127,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify release certificate
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true
         shell: bash
         run: |
           set -euo pipefail
@@ -161,24 +175,47 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Prepare artifacts
+      - name: Verify QA release artifacts are unsigned; retain metadata only
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true) }}
         shell: bash
         run: |
           set -euo pipefail
+          # Fail closed if AGP has unexpectedly signed a release output.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import zipfile
+          roots = (Path('app/build/outputs/apk/release'), Path('app/build/outputs/bundle/release'))
+          patterns = ('*.apk', '*.aab')
+          for root, pattern in zip(roots, patterns):
+              outputs = sorted(root.glob(pattern))
+              if len(outputs) != 1:
+                  raise SystemExit(f'Expected exactly one QA {pattern}: {outputs}')
+              artifact = outputs[0]
+              with zipfile.ZipFile(artifact) as archive:
+                  if any(re.fullmatch(r'META-INF/(SIG-[^/]+|[^/]+\.(SF|RSA|DSA|EC))', n, re.I) for n in archive.namelist()):
+                      raise SystemExit(f'Refusing QA validation with JAR signing metadata: {artifact.name}')
+                  offset = archive.start_dir
+              if pattern == '*.apk':
+                  with artifact.open('rb') as binary:
+                      if offset >= 16:
+                          binary.seek(offset - 16)
+                          if binary.read(16) == b'APK Sig Block 42':
+                              raise SystemExit(f'Refusing QA upload with APK signing block: {artifact.name}')
+          PY
           mkdir -p dist
-          cp app/build/outputs/apk/debug/*.apk dist/
-          cp app/build/outputs/apk/release/*.apk dist/
-          cp app/build/outputs/bundle/release/*.aab dist/
-          (
-            cd dist
-            sha256sum * > SHA256SUMS.txt
-            ls -lh > FILE_SIZES.txt
-          )
+          sha256sum app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab > dist/SHA256SUMS.txt
+          ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab > dist/FILE_SIZES.txt
+          git rev-parse HEAD > dist/SOURCE_SHA.txt
 
-      - name: Upload Android artifacts
+      - name: Upload QA Android metadata only
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release == true) }}
         uses: actions/upload-artifact@v7
         with:
-          name: FocuSense-android-${{ github.sha }}
-          path: dist/
+          name: FocuSense-QA-metadata-${{ github.sha }}
+          path: |
+            dist/SHA256SUMS.txt
+            dist/FILE_SIZES.txt
+            dist/SOURCE_SHA.txt
           if-no-files-found: error
           retention-days: 30
