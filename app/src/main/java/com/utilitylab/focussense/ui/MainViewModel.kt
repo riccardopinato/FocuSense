@@ -22,6 +22,7 @@ import com.utilitylab.focussense.domain.GamificationProgress
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
 import com.utilitylab.focussense.domain.SessionContext
+import com.utilitylab.focussense.domain.SessionDetailRequests
 import com.utilitylab.focussense.domain.SessionTagCodec
 import com.utilitylab.focussense.domain.TemporalInsights
 import com.utilitylab.focussense.domain.TemporalInsightsEngine
@@ -137,6 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         EnvironmentMatch()
     )
 
+    private val detailRequests = SessionDetailRequests()
     private val _selectedSession = MutableStateFlow<SessionDetailData?>(null)
     val selectedSession: StateFlow<SessionDetailData?> = _selectedSession.asStateFlow()
 
@@ -165,12 +167,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSessionDetail(sessionId: Long) {
+        val ticket = detailRequests.open(sessionId)
+        _selectedSession.value = null
         viewModelScope.launch {
-            _selectedSession.value = app.repository.sessionDetail(sessionId)
+            val result = app.repository.sessionDetail(sessionId)
+            if (detailRequests.accepts(ticket)) _selectedSession.value = result
         }
     }
 
     fun closeSessionDetail() {
+        detailRequests.close()
         _selectedSession.value = null
     }
 
@@ -251,19 +257,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         posture: Int?,
         note: String
     ) {
+        // Rating submission outside an open detail must not queue a latent dialog.
+        val ticket = detailRequests.currentFor(sessionId)
         viewModelScope.launch {
             app.repository.saveSelfRatings(sessionId, focus, posture, note)
             _profile.value = app.repository.buildPersonalProfile()
-            _selectedSession.value = app.repository.sessionDetail(sessionId)
+            if (ticket != null && detailRequests.accepts(ticket)) {
+                val result = app.repository.sessionDetail(sessionId)
+                if (detailRequests.accepts(ticket)) _selectedSession.value = result
+            }
         }
     }
 
-    fun deleteSession(id: Long) {
-        viewModelScope.launch {
-            app.repository.deleteSession(id)
-            if (_selectedSession.value?.session?.id == id) _selectedSession.value = null
-            _profile.value = app.repository.buildPersonalProfile()
+    suspend fun deleteCompletedSession(expected: FocusSessionEntity): Boolean {
+        val deleted = app.repository.deleteCompletedSession(expected)
+        if (deleted) {
+            if (detailRequests.invalidate(expected.id) || _selectedSession.value?.session?.id == expected.id) {
+                _selectedSession.value = null
+            }
+            // Refresh derived data separately so a failure cannot change the confirmed delete result.
+            viewModelScope.launch {
+                try {
+                    _profile.value = app.repository.buildPersonalProfile()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    SensorStateBus.publishError("Sessione eliminata; impossibile aggiornare il profilo.")
+                }
+            }
         }
+        return deleted
     }
 
     fun setSessionMinutes(value: Int) {

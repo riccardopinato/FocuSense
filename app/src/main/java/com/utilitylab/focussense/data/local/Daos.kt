@@ -27,6 +27,9 @@ interface FocusSessionDao {
     @Query("DELETE FROM focus_sessions WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM focus_sessions WHERE id = :id AND startedAt = :expectedStartedAt AND endedAt IS NOT NULL AND endedAt = :expectedEndedAt")
+    suspend fun deleteCompletedByIdentity(id: Long, expectedStartedAt: Long, expectedEndedAt: Long): Int
+
     @Query("SELECT * FROM focus_sessions WHERE endedAt IS NULL ORDER BY startedAt ASC")
     suspend fun getUnfinished(): List<FocusSessionEntity>
 

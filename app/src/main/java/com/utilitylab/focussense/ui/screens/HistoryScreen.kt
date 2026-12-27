@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -37,6 +41,8 @@ import com.utilitylab.focussense.ui.theme.FocuSenseGreen
 import com.utilitylab.focussense.ui.theme.FocuSensePurple
 import com.utilitylab.focussense.ui.theme.FocuSenseText
 import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -48,6 +54,10 @@ fun HistoryScreen(vm: MainViewModel) {
     val monetization by vm.monetization.collectAsStateWithLifecycle()
     var contextFilter by remember { mutableStateOf<SessionContext?>(null) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<FocusSessionEntity?>(null) }
+    var deleteBusy by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    val deleteScope = rememberCoroutineScope()
 
     val allTags = remember(sessions) {
         sessions.flatMap { SessionTagCodec.decode(it.tagsCsv) }
@@ -142,15 +152,69 @@ fun HistoryScreen(vm: MainViewModel) {
                 items(filtered, key = { it.id }) { session ->
                     HistoryCard(
                         session = session,
-                        onOpen = { vm.openSessionDetail(session.id) },
-                        onDelete = { vm.deleteSession(session.id) }
+                        onOpen = {
+                            if (pendingDelete == null && !deleteBusy) vm.openSessionDetail(session.id)
+                        },
+                        onDelete = {
+                            if (session.endedAt != null && pendingDelete == null && !deleteBusy) {
+                                pendingDelete = session
+                                deleteError = null
+                            }
+                        }
                     )
                 }
             }
         }
     }
 
-    detail?.let {
+    pendingDelete?.let { expected ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!deleteBusy) pendingDelete = null
+            },
+            title = { Text("Eliminare questa sessione?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("La sessione selezionata e il relativo Focus Core saranno rimossi dallo storico.")
+                    Text(Instant.ofEpochMilli(expected.startedAt)
+                        .atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")))
+                    deleteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                if (deleteError == null) {
+                    Button(
+                        enabled = !deleteBusy,
+                        onClick = {
+                            if (deleteBusy || deleteError != null) return@Button
+                            deleteBusy = true
+                            deleteScope.launch {
+                                try {
+                                    if (vm.deleteCompletedSession(expected)) pendingDelete = null
+                                    else deleteError = "Sessione cambiata o non più disponibile. Chiudi e verifica lo storico."
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    deleteError = "Eliminazione non confermata. Chiudi e verifica lo storico."
+                                } finally {
+                                    deleteBusy = false
+                                }
+                            }
+                        }
+                    ) { Text("Elimina") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleteBusy, onClick = { if (!deleteBusy) pendingDelete = null }) {
+                    Text(if (deleteError == null) "Annulla" else "Chiudi")
+                }
+            }
+        )
+    }
+
+    // A detail result that arrives while confirming deletion must not cover the modal.
+    detail?.takeIf { pendingDelete == null && !deleteBusy }?.let {
         SessionDetailDialog(
             detail = it,
             onDismiss = vm::closeSessionDetail
@@ -235,12 +299,14 @@ private fun HistoryCard(
                 color = FocuSenseCyan,
                 style = MaterialTheme.typography.labelLarge
             )
-            Text(
-                "Elimina",
-                modifier = Modifier.clickable(onClick = onDelete),
-                color = FocuSenseDanger,
-                style = MaterialTheme.typography.labelLarge
-            )
+            if (session.endedAt != null) {
+                Text(
+                    "Elimina",
+                    modifier = Modifier.clickable(onClick = onDelete),
+                    color = FocuSenseDanger,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
         }
     }
 }
