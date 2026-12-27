@@ -1,5 +1,6 @@
 package com.utilitylab.focussense.data
 
+import androidx.room.withTransaction
 import com.utilitylab.focussense.data.local.AppDatabase
 import com.utilitylab.focussense.data.local.FocusSessionEntity
 import com.utilitylab.focussense.data.local.SensorSampleEntity
@@ -55,8 +56,11 @@ class FocusRepository(private val db: AppDatabase) {
         runtime: FocusRuntimeSnapshot,
         stoppedAt: Long,
         requestedStatus: SessionStatus = SessionStatus.COMPLETED
-    ) {
-        val session = db.focusSessionDao().getById(sessionId) ?: return
+    ): Boolean = db.withTransaction {
+        val session = db.focusSessionDao().getById(sessionId) ?: return@withTransaction false
+        // The first committed terminal record wins; duplicate or recovery
+        // callbacks cannot overwrite completed history or user ratings.
+        if (session.endedAt != null) return@withTransaction true
         val samples = db.sensorSampleDao().getForSession(sessionId)
         val summary = FocusScoreEngine.summarize(
             samples = samples,
@@ -130,6 +134,7 @@ class FocusRepository(private val db: AppDatabase) {
                 coreStageKey = core.name
             )
         )
+        true
     }
 
     suspend fun buildFocusTargets(): FocusTargets = buildPersonalProfile().targets

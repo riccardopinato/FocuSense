@@ -19,7 +19,9 @@ import com.utilitylab.focussense.domain.FocusCoreStage
 import com.utilitylab.focussense.domain.FocusIntegrityEngine
 import com.utilitylab.focussense.domain.FocusRuntimeSnapshot
 import com.utilitylab.focussense.domain.FocusScoreEngine
+import com.utilitylab.focussense.domain.FocusSessionStopClaim
 import com.utilitylab.focussense.domain.FocusSessionTiming
+import com.utilitylab.focussense.domain.cancelAndAwaitSessionWorkers
 import com.utilitylab.focussense.domain.FocusSessionAdmission.StopDecision
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
@@ -36,7 +38,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
 
@@ -60,6 +62,7 @@ class FocusSessionService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val terminalScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sessionJob: Job? = null
     private var postureJob: Job? = null
 
@@ -71,7 +74,7 @@ class FocusSessionService : Service() {
     private var admittedSessionId: Long? = null
     private var postureReminderCount = 0
     private var personalProfile = PersonalFocusProfile.generic()
-    private var stopping = false
+    private val stopClaim = FocusSessionStopClaim()
     private var audioActive = false
 
     private var startedRealtime = 0L
@@ -130,7 +133,7 @@ class FocusSessionService : Service() {
         plannedMinutes: Int,
         strictness: FocusStrictness
     ) {
-        if (sessionJob != null || stopping) return
+        if (sessionJob != null || stopClaim.isClaimed()) return
         if (id <= 0L) {
             if (admittedSessionId == null) stopSelf(startId)
             return
@@ -146,7 +149,6 @@ class FocusSessionService : Service() {
 
         sessionId = id
         postureReminderCount = 0
-        stopping = false
         personalProfile = PersonalFocusProfile.generic()
         audioActive = false
         this.strictness = strictness
@@ -197,7 +199,7 @@ class FocusSessionService : Service() {
         }
 
         sessionJob = scope.launch {
-            while (isActive && !stopping) {
+            while (isActive && !stopClaim.isClaimed()) {
                 val elapsed = elapsedForSession()
 
                 if (FocusSessionTiming.shouldObserve(lastObservedSecond, elapsed)) {
@@ -218,6 +220,7 @@ class FocusSessionService : Service() {
                     lastPersistSecond = elapsed
                 }
 
+                if (!isActive || stopClaim.isClaimed()) break
                 updateForegroundText(runtime)
 
                 if (elapsed >= plannedSeconds) {
@@ -380,68 +383,86 @@ class FocusSessionService : Service() {
     )
 
     private fun stopSession(requestedStatus: SessionStatus) {
-        if (stopping) return
-        stopping = true
+        // All lifecycle decisions are serialized on main. If Android
+        // destroys the service before this queued request runs, onDestroy
+        // starts its own INTERRUPTED terminal request instead.
+        scope.launch(Dispatchers.Main.immediate) {
+            beginTerminal(requestedStatus)
+        }
+    }
 
+    private fun beginTerminal(requestedStatus: SessionStatus) {
+        if (!stopClaim.tryClaim()) return
         val id = sessionId
         val stoppedAt = System.currentTimeMillis()
         val runtime = finalRuntimeSnapshot()
         val availability =
             if (::sensors.isInitialized) currentAvailability()
             else SensorAvailability()
-
-        sessionJob?.cancel()
-        postureJob?.cancel()
+        val tick = sessionJob
+        val posture = postureJob
         sessionJob = null
         postureJob = null
 
-        runCatching { audio.stop() }
-        runCatching { sensors.stop() }
-        releaseWakeLock()
-
-        if (id > 0) {
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    app.repository.finalizeSession(
-                        sessionId = id,
-                        postureReminderCount = postureReminderCount,
-                        profile = personalProfile,
-                        availability = availability,
-                        runtime = runtime,
-                        stoppedAt = stoppedAt,
-                        requestedStatus = requestedStatus
-                    )
-                }.onFailure {
-                    SensorStateBus.publishError(
-                        "Impossibile salvare correttamente la sessione."
-                    )
+        // This scope owns only terminal persistence. It deliberately survives
+        // Android onDestroy; admission remains reserved until both teardown
+        // and persistence have completed. Process death still uses recovery.
+        terminalScope.launch {
+            val saved = try {
+                cancelAndAwaitSessionWorkers(tick, posture) {
+                    runCatching { audio.stop() }
+                    runCatching { sensors.stop() }
+                    runCatching { releaseWakeLock() }
                 }
-
-                SensorStateBus.setActiveSession(null)
-                sessionId = -1L
-                audioActive = false
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                if (id > 0) {
+                    withContext(Dispatchers.IO) {
+                        if (requestedStatus == SessionStatus.INTERRUPTED) {
+                            withTimeoutOrNull(1_500L) {
+                                app.repository.finalizeSession(
+                                    sessionId = id,
+                                    postureReminderCount = postureReminderCount,
+                                    profile = personalProfile,
+                                    availability = availability,
+                                    runtime = runtime,
+                                    stoppedAt = stoppedAt,
+                                    requestedStatus = requestedStatus
+                                )
+                            } ?: false
+                        } else {
+                            app.repository.finalizeSession(
+                                sessionId = id,
+                                postureReminderCount = postureReminderCount,
+                                profile = personalProfile,
+                                availability = availability,
+                                runtime = runtime,
+                                stoppedAt = stoppedAt,
+                                requestedStatus = requestedStatus
+                            )
+                        }
+                    }
+                } else true
+            } catch (_: Exception) {
+                // A failed terminal operation must release only after teardown,
+                // leaving the unfinished row eligible for normal recovery.
+                false
             }
-        } else {
-            SensorStateBus.setActiveSession(null)
-            audioActive = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (!saved) SensorStateBus.publishError(
+                "Impossibile salvare correttamente la sessione. Verrà tentato il recupero."
+            ) else if (requestedStatus == SessionStatus.INTERRUPTED) {
+                SensorStateBus.publishError(
+                    "La sessione è stata interrotta dal sistema e salvata come incompleta."
+                )
+            }
+            finishTerminal()
         }
     }
 
     private fun failStart(id: Long, error: Throwable) {
-        stopping = true
-        sessionJob?.cancel()
-        postureJob?.cancel()
+        if (!stopClaim.tryClaim()) return
+        val tick = sessionJob
+        val posture = postureJob
         sessionJob = null
         postureJob = null
-
-        runCatching { audio.stop() }
-        runCatching { sensors.stop() }
-        releaseWakeLock()
-
         SensorStateBus.publishError(
             when (error) {
                 is SecurityException ->
@@ -452,13 +473,44 @@ class FocusSessionService : Service() {
         )
         SensorStateBus.setActiveSession(null)
         SensorStateBus.reset()
+        terminalScope.launch {
+            cancelAndAwaitSessionWorkers(tick, posture) {
+                runCatching { audio.stop() }
+                runCatching { sensors.stop() }
+                runCatching { releaseWakeLock() }
+            }
+            // Failed startup cleanup must also outlive service destruction.
+            try {
+                withContext(Dispatchers.IO) { app.repository.deleteSession(id) }
+            } catch (_: Exception) {
+                // A failed row cleanup is recovered on the next admitted start.
+                SensorStateBus.publishError("Avvio non riuscito; verrà tentato il recupero della sessione.")
+            }
+            finishTerminal()
+        }
+    }
 
-        scope.launch(Dispatchers.IO) {
-            runCatching { app.repository.deleteSession(id) }
-            sessionId = -1L
-            audioActive = false
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            stopSelf()
+    private fun finishTerminal() {
+        sessionId = -1L
+        audioActive = false
+        if (stopClaim.finishPersistence()) releaseAdmission()
+        if (!stopClaim.isDestroyed()) {
+            SensorStateBus.setActiveSession(null)
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } finally {
+                stopSelf()
+            }
+        }
+        terminalScope.cancel()
+    }
+
+    private fun releaseAdmission() {
+        admittedSessionId?.let { id ->
+            admittedSessionId = null
+            SensorStateBus.setActiveSession(null)
+            SensorStateBus.reset()
+            SensorStateBus.admission.finishService(id)
         }
     }
 
@@ -561,50 +613,22 @@ class FocusSessionService : Service() {
     }
 
     override fun onDestroy() {
-        val unexpected = sessionId > 0 && !stopping
-        val id = sessionId
-        val stoppedAt = System.currentTimeMillis()
-        val runtime = finalRuntimeSnapshot()
-        val availability =
-            if (::sensors.isInitialized) currentAvailability()
-            else SensorAvailability()
-
-        sessionJob?.cancel()
-        postureJob?.cancel()
-        runCatching { audio.stop() }
-        runCatching { sensors.stop() }
-        releaseWakeLock()
-
-        if (unexpected && id > 0) {
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(1_500L) {
-                    runCatching {
-                        app.repository.finalizeSession(
-                            sessionId = id,
-                            postureReminderCount = postureReminderCount,
-                            profile = personalProfile,
-                            availability = availability,
-                            runtime = runtime,
-                            stoppedAt = stoppedAt,
-                            requestedStatus = SessionStatus.INTERRUPTED
-                        )
-                    }
-                }
-            }
-            SensorStateBus.publishError(
-                "La sessione è stata interrotta dal sistema e salvata come incompleta."
-            )
+        if (sessionId > 0 && !stopClaim.isClaimed()) {
+            beginTerminal(SessionStatus.INTERRUPTED)
         }
-
+        // Terminal work cancels/stops its workers before its first await.
+        // For an unowned/no-start instance the local resources are harmless.
+        if (!stopClaim.isClaimed()) {
+            sessionJob?.cancel()
+            postureJob?.cancel()
+            runCatching { audio.stop() }
+            runCatching { sensors.stop() }
+            runCatching { releaseWakeLock() }
+            terminalScope.cancel()
+        }
         scope.cancel()
-        // An unowned STOP/START instance must not clear a newer reservation
-        // or reset the bus. The owner releases only after its full teardown.
-        admittedSessionId?.let { id ->
-            SensorStateBus.setActiveSession(null)
-            SensorStateBus.reset()
-            SensorStateBus.admission.finishService(id)
-        }
         super.onDestroy()
+        if (stopClaim.finishDestruction()) releaseAdmission()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
