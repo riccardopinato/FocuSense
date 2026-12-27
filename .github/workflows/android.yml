@@ -131,18 +131,33 @@ jobs:
             test -s "$test_apk";
             git rev-parse HEAD;
             sha256sum "$app_apk" "$test_apk";
+            echo "Enable airplane mode";
             adb shell cmd connectivity airplane-mode enable;
+            echo "Disable Wi-Fi";
             adb shell svc wifi disable;
-            test "$(adb shell settings get global airplane_mode_on | tr -d "\r")" = 1;
-            test "$(adb shell settings get global wifi_on | tr -d "\r")" = 0;
+            offline_state() {
+            airplane="$(adb shell settings get global airplane_mode_on | tr -d "\r")" || return 1;
+            wifi="$(adb shell settings get global wifi_on | tr -d "\r")" || return 1;
+            wifi_status="$(adb shell cmd wifi status | tr -d "\r")" || return 1;
+            printf "Offline state: airplane=%s wifi_on=%s\n" "$airplane" "$wifi";
+            if [[ "$airplane" == 1 && ( "$wifi" == 0 || "$wifi" == 3 ) ]] && grep -Fxq "Wifi is disabled" <<< "$wifi_status"; then echo "Wi-Fi service reports disabled"; return 0; fi;
+            echo "Offline state not yet confirmed";
+            return 1;
+            };
+            offline_ready=0;
+            for attempt in $(seq 1 30); do if offline_state; then offline_ready=1; break; fi; sleep 1; done;
+            test "$offline_ready" = 1;
+            echo "Install exact debug and instrumentation APKs";
             adb install "$app_apk";
             adb install -t "$test_apk";
+            offline_state;
             adb shell pm list instrumentation | tr -d "\r" | grep -Fx "instrumentation:$runner (target=$package)";
             output="$(adb shell am instrument -w -e class "$test_class" "$runner")";
             printf "%s\n" "$output";
             normalized="$(printf "%s\n" "$output" | tr -d "\r")";
             test "$(grep -Fxc "OK (1 test)" <<< "$normalized")" = 1;
             if grep -Eq "FAILURES!!!|INSTRUMENTATION_(FAILED|ABORTED)|shortMsg=|Process crashed" <<< "$normalized"; then exit 1; fi;
+            offline_state;
             '
 
       - name: Build unsigned QA release APK and AAB without commercial Ads IDs
