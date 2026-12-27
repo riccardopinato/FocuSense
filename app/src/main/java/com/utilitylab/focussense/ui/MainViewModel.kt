@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.utilitylab.focussense.FocusSenseApp
@@ -23,6 +22,7 @@ import com.utilitylab.focussense.domain.GamificationProgress
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
 import com.utilitylab.focussense.domain.SessionContext
+import com.utilitylab.focussense.domain.SessionDetailRequests
 import com.utilitylab.focussense.domain.SessionTagCodec
 import com.utilitylab.focussense.domain.TemporalInsights
 import com.utilitylab.focussense.domain.TemporalInsightsEngine
@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -62,6 +63,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val monetization: StateFlow<MonetizationState> = app.monetization.state
     val activeSessionId: StateFlow<Long?> = SensorStateBus.activeSessionId
     val sessionError: StateFlow<String?> = SensorStateBus.sessionError
+    val sessionAdmissionBusy = SensorStateBus.admission.busy
 
     private val _profile = MutableStateFlow(PersonalFocusProfile.generic())
     val personalProfile: StateFlow<PersonalFocusProfile> = _profile.asStateFlow()
@@ -136,14 +138,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         EnvironmentMatch()
     )
 
+    private val detailRequests = SessionDetailRequests()
     private val _selectedSession = MutableStateFlow<SessionDetailData?>(null)
     val selectedSession: StateFlow<SessionDetailData?> = _selectedSession.asStateFlow()
 
     init {
         if (activeSessionId.value == null) {
             viewModelScope.launch {
-                app.repository.recoverUnfinishedSessions()
-                refreshPersonalProfile()
+                val ticket = SensorStateBus.admission.beginRecovery() ?: return@launch
+                try {
+                    app.repository.recoverUnfinishedSessions()
+                    refreshPersonalProfile()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    SensorStateBus.publishError("Impossibile recuperare le sessioni precedenti.")
+                } finally {
+                    SensorStateBus.admission.finishRecovery(ticket)
+                }
             }
         }
     }
@@ -155,12 +167,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSessionDetail(sessionId: Long) {
+        val ticket = detailRequests.open(sessionId)
+        _selectedSession.value = null
         viewModelScope.launch {
-            _selectedSession.value = app.repository.sessionDetail(sessionId)
+            val result = app.repository.sessionDetail(sessionId)
+            if (detailRequests.accepts(ticket)) _selectedSession.value = result
         }
     }
 
     fun closeSessionDetail() {
+        detailRequests.close()
         _selectedSession.value = null
     }
 
@@ -173,40 +189,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onStarted: (Long) -> Unit = {}
     ) {
         if (activeSessionId.value != null) return
-        SensorStateBus.clearError()
         viewModelScope.launch {
-            app.repository.cleanupRawSamples()
-            val id = app.repository.createSession(
-                plannedMinutes = minutes,
-                context = sessionContext,
-                tags = SessionTagCodec.normalize(tags),
-                strictness = strictness
-            )
-            val p = preferences.value
-            val intent = Intent(context, FocusSessionService::class.java).apply {
-                action = FocusSessionService.ACTION_START
-                putExtra(FocusSessionService.EXTRA_SESSION_ID, id)
-                putExtra(FocusSessionService.EXTRA_POSTURE_MINUTES, p.postureReminderMinutes)
-                putExtra(FocusSessionService.EXTRA_POSTURE_ENABLED, p.postureReminderEnabled)
-                putExtra(FocusSessionService.EXTRA_PLANNED_MINUTES, minutes)
-                putExtra(FocusSessionService.EXTRA_STRICTNESS, strictness.name)
-            }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onSuccess { onStarted(id) }
-                .onFailure {
-                    app.repository.deleteSession(id)
+            val admission = SensorStateBus.admission
+            val ticket = admission.beginStart() ?: return@launch
+            var id: Long? = null
+            var dispatched = false
+            try {
+                SensorStateBus.clearError()
+                // The same admission owner excludes recovery and all other
+                // starts, including service teardown, so any unfinished row
+                // here is a previous interrupted/failed start, not a live one.
+                app.repository.recoverUnfinishedSessions()
+                app.repository.cleanupRawSamples()
+                val createdId = app.repository.createSession(
+                    plannedMinutes = minutes,
+                    context = sessionContext,
+                    tags = SessionTagCodec.normalize(tags),
+                    strictness = strictness
+                )
+                id = createdId
+                val p = preferences.value
+                val intent = Intent(context, FocusSessionService::class.java).apply {
+                    action = FocusSessionService.ACTION_START
+                    putExtra(FocusSessionService.EXTRA_SESSION_ID, createdId)
+                    putExtra(FocusSessionService.EXTRA_POSTURE_MINUTES, p.postureReminderMinutes)
+                    putExtra(FocusSessionService.EXTRA_POSTURE_ENABLED, p.postureReminderEnabled)
+                    putExtra(FocusSessionService.EXTRA_PLANNED_MINUTES, minutes)
+                    putExtra(FocusSessionService.EXTRA_STRICTNESS, strictness.name)
+                }
+                check(admission.prepared(ticket, createdId))
+                checkNotNull(context.startForegroundService(intent))
+                dispatched = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!dispatched) {
+                    // Existing failed-dispatch cleanup applies only to the
+                    // row created by this request, not another active session.
+                    id?.let { runCatching { app.repository.deleteSession(it) } }
                     SensorStateBus.publishError(
                         "Impossibile avviare la sessione. Verifica i permessi e riprova."
                     )
                 }
+            } finally {
+                if (!dispatched) admission.cancelBeforeDispatch(ticket)
+            }
+            if (dispatched) id?.let(onStarted)
         }
     }
 
     fun stopSession(context: Context) {
+        val id = activeSessionId.value ?: return
         runCatching {
             context.startService(
                 Intent(context, FocusSessionService::class.java)
                     .setAction(FocusSessionService.ACTION_STOP)
+                    .putExtra(FocusSessionService.EXTRA_SESSION_ID, id)
             )
         }.onFailure {
             SensorStateBus.publishError("Impossibile terminare la sessione correttamente.")
@@ -219,19 +257,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         posture: Int?,
         note: String
     ) {
+        // Rating submission outside an open detail must not queue a latent dialog.
+        val ticket = detailRequests.currentFor(sessionId)
         viewModelScope.launch {
             app.repository.saveSelfRatings(sessionId, focus, posture, note)
             _profile.value = app.repository.buildPersonalProfile()
-            _selectedSession.value = app.repository.sessionDetail(sessionId)
+            if (ticket != null && detailRequests.accepts(ticket)) {
+                val result = app.repository.sessionDetail(sessionId)
+                if (detailRequests.accepts(ticket)) _selectedSession.value = result
+            }
         }
     }
 
-    fun deleteSession(id: Long) {
-        viewModelScope.launch {
-            app.repository.deleteSession(id)
-            if (_selectedSession.value?.session?.id == id) _selectedSession.value = null
-            _profile.value = app.repository.buildPersonalProfile()
+    suspend fun deleteCompletedSession(expected: FocusSessionEntity): Boolean {
+        val deleted = app.repository.deleteCompletedSession(expected)
+        if (deleted) {
+            if (detailRequests.invalidate(expected.id) || _selectedSession.value?.session?.id == expected.id) {
+                _selectedSession.value = null
+            }
+            // Refresh derived data separately so a failure cannot change the confirmed delete result.
+            viewModelScope.launch {
+                try {
+                    _profile.value = app.repository.buildPersonalProfile()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    SensorStateBus.publishError("Sessione eliminata; impossibile aggiornare il profilo.")
+                }
+            }
         }
+        return deleted
     }
 
     fun setSessionMinutes(value: Int) {

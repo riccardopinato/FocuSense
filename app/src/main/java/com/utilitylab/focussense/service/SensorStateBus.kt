@@ -1,12 +1,14 @@
 package com.utilitylab.focussense.service
 
 import com.utilitylab.focussense.domain.FocusRuntimeSnapshot
+import com.utilitylab.focussense.domain.FocusSessionAdmission
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object SensorStateBus {
+    val admission = FocusSessionAdmission()
     private val _live = MutableStateFlow(LiveSensorSnapshot())
     val live: StateFlow<LiveSensorSnapshot> = _live.asStateFlow()
 

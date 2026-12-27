@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -19,6 +20,7 @@ import com.utilitylab.focussense.domain.FocusIntegrityEngine
 import com.utilitylab.focussense.domain.FocusRuntimeSnapshot
 import com.utilitylab.focussense.domain.FocusScoreEngine
 import com.utilitylab.focussense.domain.FocusSessionTiming
+import com.utilitylab.focussense.domain.FocusSessionAdmission.StopDecision
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
@@ -66,6 +68,7 @@ class FocusSessionService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var sessionId: Long = -1L
+    private var admittedSessionId: Long? = null
     private var postureReminderCount = 0
     private var personalProfile = PersonalFocusProfile.generic()
     private var stopping = false
@@ -98,6 +101,7 @@ class FocusSessionService : Service() {
         when (intent?.action) {
             ACTION_START -> startSession(
                 id = intent.getLongExtra(EXTRA_SESSION_ID, -1L),
+                startId = startId,
                 postureMinutes = intent.getIntExtra(EXTRA_POSTURE_MINUTES, 30),
                 postureEnabled = intent.getBooleanExtra(EXTRA_POSTURE_ENABLED, false),
                 plannedMinutes = intent.getIntExtra(EXTRA_PLANNED_MINUTES, 50),
@@ -105,19 +109,40 @@ class FocusSessionService : Service() {
                     intent.getStringExtra(EXTRA_STRICTNESS)
                 )
             )
-            ACTION_STOP -> stopSession(SessionStatus.ABANDONED)
+            ACTION_STOP -> {
+                val requestedId = intent.getLongExtra(EXTRA_SESSION_ID, -1L)
+                    .takeIf { it > 0L }
+                when (SensorStateBus.admission.stopDecision(admittedSessionId, requestedId)) {
+                    StopDecision.OWNED_SESSION -> stopSession(SessionStatus.ABANDONED)
+                    StopDecision.THIS_START_REQUEST_ONLY -> stopSelf(startId)
+                    StopDecision.IGNORE -> Unit
+                }
+            }
         }
         return START_NOT_STICKY
     }
 
     private fun startSession(
         id: Long,
+        startId: Int,
         postureMinutes: Int,
         postureEnabled: Boolean,
         plannedMinutes: Int,
         strictness: FocusStrictness
     ) {
-        if (id <= 0 || sessionJob != null || stopping) return
+        if (sessionJob != null || stopping) return
+        if (id <= 0L) {
+            if (admittedSessionId == null) stopSelf(startId)
+            return
+        }
+        if (!SensorStateBus.admission.acceptServiceStart(id)) {
+            // A queued service intent may outlive its originating process.
+            // No current reservation: stop before touching sensors or claiming
+            // protection. Unfinished rows remain for normal recovery.
+            stopSelf(startId)
+            return
+        }
+        admittedSessionId = id
 
         sessionId = id
         postureReminderCount = 0
@@ -468,7 +493,9 @@ class FocusSessionService : Service() {
                     this,
                     12,
                     Intent(this, FocusSessionService::class.java)
-                        .setAction(ACTION_STOP),
+                        .setAction(ACTION_STOP)
+                        .setData(Uri.fromParts("focussense-stop", sessionId.toString(), null))
+                        .putExtra(EXTRA_SESSION_ID, sessionId),
                     PendingIntent.FLAG_UPDATE_CURRENT or
                         PendingIntent.FLAG_IMMUTABLE
                 )
@@ -569,9 +596,14 @@ class FocusSessionService : Service() {
             )
         }
 
-        SensorStateBus.setActiveSession(null)
-        SensorStateBus.reset()
         scope.cancel()
+        // An unowned STOP/START instance must not clear a newer reservation
+        // or reset the bus. The owner releases only after its full teardown.
+        admittedSessionId?.let { id ->
+            SensorStateBus.setActiveSession(null)
+            SensorStateBus.reset()
+            SensorStateBus.admission.finishService(id)
+        }
         super.onDestroy()
     }
 

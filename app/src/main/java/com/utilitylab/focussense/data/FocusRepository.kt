@@ -317,4 +317,11 @@ class FocusRepository(private val db: AppDatabase) {
 
     suspend fun deleteSession(id: Long) =
         db.focusSessionDao().deleteById(id)
+
+    suspend fun deleteCompletedSession(expected: FocusSessionEntity): Boolean {
+        val endedAt = expected.endedAt ?: return false
+        return db.focusSessionDao().deleteCompletedByIdentity(
+            expected.id, expected.startedAt, endedAt
+        ) == 1
+    }
 }
