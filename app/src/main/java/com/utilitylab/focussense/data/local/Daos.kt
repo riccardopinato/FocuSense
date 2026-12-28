@@ -15,6 +15,9 @@ interface FocusSessionDao {
     @Update
     suspend fun update(session: FocusSessionEntity)
 
+    @Query("UPDATE focus_sessions SET selfFocusRating = :focusRating, postureRating = :postureRating, note = :note WHERE id = :sessionId AND endedAt IS NOT NULL")
+    suspend fun updateCompletedRatings(sessionId: Long, focusRating: Int?, postureRating: Int?, note: String): Int
+
     @Query("SELECT * FROM focus_sessions WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): FocusSessionEntity?
 

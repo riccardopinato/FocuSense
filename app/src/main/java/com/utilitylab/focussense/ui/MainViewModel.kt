@@ -251,22 +251,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveRatings(
+    suspend fun saveRatings(
         sessionId: Long,
         focus: Int?,
         posture: Int?,
         note: String
-    ) {
-        // Rating submission outside an open detail must not queue a latent dialog.
+    ): Boolean {
+        // A submission outside an open detail must not queue a latent dialog.
         val ticket = detailRequests.currentFor(sessionId)
+        if (!app.repository.saveSelfRatings(sessionId, focus, posture, note)) return false
+        // The committed rating must not be reported as failed because derived data cannot refresh.
         viewModelScope.launch {
-            app.repository.saveSelfRatings(sessionId, focus, posture, note)
-            _profile.value = app.repository.buildPersonalProfile()
-            if (ticket != null && detailRequests.accepts(ticket)) {
-                val result = app.repository.sessionDetail(sessionId)
-                if (detailRequests.accepts(ticket)) _selectedSession.value = result
+            try {
+                _profile.value = app.repository.buildPersonalProfile()
+                if (ticket != null && detailRequests.accepts(ticket)) {
+                    val result = app.repository.sessionDetail(sessionId)
+                    if (detailRequests.accepts(ticket)) _selectedSession.value = result
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A later normal read can refresh derived data.
             }
         }
+        return true
     }
 
     suspend fun deleteCompletedSession(expected: FocusSessionEntity): Boolean {
