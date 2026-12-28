@@ -21,6 +21,7 @@ import com.utilitylab.focussense.domain.GamificationEngine
 import com.utilitylab.focussense.domain.GamificationProgress
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
+import com.utilitylab.focussense.domain.ProfileRefreshRequests
 import com.utilitylab.focussense.domain.SessionContext
 import com.utilitylab.focussense.domain.SessionDetailRequests
 import com.utilitylab.focussense.domain.SessionTagCodec
@@ -65,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sessionError: StateFlow<String?> = SensorStateBus.sessionError
     val sessionAdmissionBusy = SensorStateBus.admission.busy
 
+    private val profileRefreshRequests = ProfileRefreshRequests()
     private val _profile = MutableStateFlow(PersonalFocusProfile.generic())
     val personalProfile: StateFlow<PersonalFocusProfile> = _profile.asStateFlow()
 
@@ -161,9 +163,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPersonalProfile() {
-        viewModelScope.launch {
-            _profile.value = app.repository.buildPersonalProfile()
-        }
+        viewModelScope.launch { refreshProfile() }
+    }
+
+    // All callers run in viewModelScope (Main), including committed rating/delete refreshes.
+    private suspend fun refreshProfile(onFailure: () -> Unit = {}) {
+        profileRefreshRequests.refresh(
+            load = { app.repository.buildPersonalProfile() },
+            publish = { _profile.value = it },
+            onFailure = onFailure
+        )
     }
 
     fun openSessionDetail(sessionId: Long) {
@@ -263,7 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // The committed rating must not be reported as failed because derived data cannot refresh.
         viewModelScope.launch {
             try {
-                _profile.value = app.repository.buildPersonalProfile()
+                refreshProfile()
                 if (ticket != null && detailRequests.accepts(ticket)) {
                     val result = app.repository.sessionDetail(sessionId)
                     if (detailRequests.accepts(ticket)) _selectedSession.value = result
@@ -285,13 +294,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             // Refresh derived data separately so a failure cannot change the confirmed delete result.
             viewModelScope.launch {
-                try {
-                    _profile.value = app.repository.buildPersonalProfile()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
+                refreshProfile(onFailure = {
                     SensorStateBus.publishError("Sessione eliminata; impossibile aggiornare il profilo.")
-                }
+                })
             }
         }
         return deleted
