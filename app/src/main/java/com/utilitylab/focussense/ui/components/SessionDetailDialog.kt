@@ -17,9 +17,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.dp
 import com.utilitylab.focussense.data.SessionDetailData
-import com.utilitylab.focussense.data.local.SensorSampleEntity
 import com.utilitylab.focussense.domain.FocusCoreStage
 import com.utilitylab.focussense.domain.SessionContext
+import com.utilitylab.focussense.domain.SessionChartSeries
+import com.utilitylab.focussense.domain.sessionChartSeries
 import com.utilitylab.focussense.domain.SessionStatus
 import com.utilitylab.focussense.domain.SessionTagCodec
 import com.utilitylab.focussense.ui.theme.FocuSenseCyan
@@ -46,6 +47,7 @@ fun SessionDetailDialog(
     val tags = SessionTagCodec.decode(s.tagsCsv)
     val stage = FocusCoreStage.fromKey(s.coreStageKey)
     val status = SessionStatus.fromKey(s.sessionStatusKey)
+    val chart = sessionChartSeries(s, detail.samples)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -146,15 +148,15 @@ fun SessionDetailDialog(
 
                 MetricLine(
                     "Rumore medio",
-                    s.avgNoiseDbfs?.let { "${it.roundToInt()} dBFS" }
+                    s.avgNoiseDbfs?.takeIf { it.isFinite() }?.let { "${it.roundToInt()} dBFS" }
                 )
                 MetricLine(
                     "Luce media",
-                    s.avgLightLux?.let { "${it.roundToInt()} lux" }
+                    s.avgLightLux?.takeIf { it.isFinite() }?.let { "${it.roundToInt()} lux" }
                 )
                 MetricLine(
                     "Movimento medio",
-                    s.avgMotionIndex?.let { "${it.roundToInt()}/100" }
+                    s.avgMotionIndex?.takeIf { it.isFinite() }?.let { "${it.roundToInt()}/100" }
                 )
                 MetricLine(
                     "Stabilità sensore",
@@ -171,26 +173,43 @@ fun SessionDetailDialog(
                 }
 
                 HorizontalDivider()
-                if (detail.samples.size >= 2) {
-                    Text(
-                        "Andamento sensori",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = FocuSenseText
-                    )
-                    SessionMiniChart(
-                        detail.samples,
-                        Modifier
-                            .fillMaxWidth()
-                            .height(120.dp)
-                    )
-                    Text(
-                        "Rumore, luce e movimento sono normalizzati separatamente nel grafico. Il movimento non entra nell'Environment Score.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FocuSenseTextMuted
-                    )
-                } else {
-                    Text(
-                        "I campioni raw non sono più disponibili; il riepilogo aggregato resta salvato.",
+                when {
+                    chart.hasSeries -> {
+                        Text(
+                            "Andamento sensori",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = FocuSenseText
+                        )
+                        SessionMiniChart(
+                            chart,
+                            Modifier
+                                .fillMaxWidth()
+                                .height(120.dp)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (chart.noise != null) Text("Rumore", color = FocuSenseCyan)
+                            if (chart.light != null) Text("Luce", color = FocuSenseGreen)
+                            if (chart.motion != null) Text("Movimento", color = FocuSensePurple)
+                        }
+                        Text(
+                            "Le serie mostrate sono normalizzate separatamente. La disponibilità non è registrata per ogni campione. Il movimento non entra nell'Environment Score.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FocuSenseTextMuted
+                        )
+                        if (!chart.hasAllSeries) {
+                            Text(
+                                "Le serie senza riepilogo disponibile o campioni validi non sono mostrate.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FocuSenseTextMuted
+                            )
+                        }
+                    }
+                    else -> Text(
+                        if (detail.samples.size < 2) {
+                            "Campioni insufficienti per il grafico."
+                        } else {
+                            "Andamento sensori non disponibile: riepilogo o campioni non sufficienti o non validi."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = FocuSenseTextMuted
                     )
@@ -232,24 +251,10 @@ private fun formatDuration(seconds: Long): String {
 
 @Composable
 private fun SessionMiniChart(
-    samples: List<SensorSampleEntity>,
+    chart: SessionChartSeries,
     modifier: Modifier = Modifier
 ) {
-    val points = samples.takeLast(180)
-    if (points.size < 2) return
-
-    val noise = points.map {
-        ((it.noiseDbfs + 90f) / 90f).coerceIn(0f, 1f)
-    }
-    val maxLight = points.maxOfOrNull { it.lightLux }
-        ?.coerceAtLeast(1f)
-        ?: 1f
-    val light = points.map {
-        (it.lightLux / maxLight).coerceIn(0f, 1f)
-    }
-    val motion = points.map {
-        (it.motionIndex / 100f).coerceIn(0f, 1f)
-    }
+    if (!chart.hasSeries) return
 
     Canvas(modifier) {
         fun draw(
@@ -270,9 +275,9 @@ private fun SessionMiniChart(
             )
         }
 
-        draw(noise, FocuSenseCyan)
-        draw(light, FocuSenseGreen)
-        draw(motion, FocuSensePurple)
+        chart.noise?.let { draw(it, FocuSenseCyan) }
+        chart.light?.let { draw(it, FocuSenseGreen) }
+        chart.motion?.let { draw(it, FocuSensePurple) }
         drawLine(
             color = androidx.compose.ui.graphics.Color.Gray.copy(alpha = .3f),
             start = Offset(0f, size.height),
