@@ -274,16 +274,12 @@ class FocusRepository(private val db: AppDatabase) {
         focusRating: Int?,
         postureRating: Int?,
         note: String
-    ) {
-        val s = db.focusSessionDao().getById(sessionId) ?: return
-        db.focusSessionDao().update(
-            s.copy(
-                selfFocusRating = focusRating?.coerceIn(1, 5),
-                postureRating = postureRating?.coerceIn(1, 5),
-                note = note.take(500)
-            )
-        )
-    }
+    ): Boolean = db.focusSessionDao().updateCompletedRatings(
+        sessionId = sessionId,
+        focusRating = focusRating?.coerceIn(1, 5),
+        postureRating = postureRating?.coerceIn(1, 5),
+        note = note.take(500)
+    ) == 1
 
     suspend fun cleanupRawSamples(daysToKeep: Int = 30): Int =
         db.sensorSampleDao().deleteOlderThan(

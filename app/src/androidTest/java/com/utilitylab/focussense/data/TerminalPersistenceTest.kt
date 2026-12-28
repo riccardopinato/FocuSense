@@ -35,7 +35,7 @@ class TerminalPersistenceTest {
         assertTrue(repo.finalizeSession(id,
             runtime = FocusRuntimeSnapshot(elapsedSeconds = 600, plannedSeconds = 1500),
             stoppedAt = start + 600_000, requestedStatus = SessionStatus.INTERRUPTED))
-        repo.saveSelfRatings(id, 4, 3, "Preserve")
+        assertTrue(repo.saveSelfRatings(id, 4, 3, "Preserve"))
         val committed = db.focusSessionDao().getById(id)!!
         assertEquals(SessionStatus.INTERRUPTED.name, committed.sessionStatusKey)
         assertEquals(600L, committed.actualDurationSeconds)
@@ -74,5 +74,35 @@ class TerminalPersistenceTest {
         assertEquals(0, repo.recoverUnfinishedSessions())
         assertEquals(committed, db.focusSessionDao().getById(id))
         assertEquals(recovered, db.focusSessionDao().getById(unfinishedId))
+
+        // The existing workflow explicitly runs this single integrated test.
+        // Extend its terminal persistence assertions without changing the CI test count.
+        ratingWritesRequireTerminalRowAndPreserveUnrelatedFields()
+    }
+
+    private suspend fun ratingWritesRequireTerminalRowAndPreserveUnrelatedFields() {
+        val id = repo.createSession(25)
+        val dao = db.focusSessionDao()
+        val active = dao.getById(id)!!
+        assertFalse(repo.saveSelfRatings(id, 5, 3, "active"))
+        assertEquals(active, dao.getById(id))
+        assertFalse(repo.saveSelfRatings(Long.MAX_VALUE, 4, null, "missing"))
+        val terminal = active.copy(
+            endedAt = active.startedAt + 600_000L,
+            actualDurationSeconds = 600L,
+            focusScore = 85,
+            integrityScore = 80,
+            sessionStatusKey = SessionStatus.COMPLETED.name,
+            growthPoints = 50
+        )
+        dao.update(terminal)
+        assertTrue(repo.saveSelfRatings(id, 9, -2, "x".repeat(501)))
+        val rated = terminal.copy(selfFocusRating = 5, postureRating = 1, note = "x".repeat(500))
+        assertEquals(rated, dao.getById(id))
+        assertTrue(repo.saveSelfRatings(id, 9, -2, "x".repeat(501)))
+        assertEquals(rated, dao.getById(id))
+        assertTrue(repo.deleteCompletedSession(rated))
+        assertFalse(repo.saveSelfRatings(id, 4, null, "deleted"))
+        assertNull(dao.getById(id))
     }
 }
