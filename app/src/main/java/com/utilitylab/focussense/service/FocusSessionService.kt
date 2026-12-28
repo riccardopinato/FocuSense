@@ -22,6 +22,7 @@ import com.utilitylab.focussense.domain.FocusScoreEngine
 import com.utilitylab.focussense.domain.FocusSessionStopClaim
 import com.utilitylab.focussense.domain.FocusSessionTiming
 import com.utilitylab.focussense.domain.cancelAndAwaitSessionWorkers
+import com.utilitylab.focussense.domain.runCriticalSessionWorker
 import com.utilitylab.focussense.domain.FocusSessionAdmission.StopDecision
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
@@ -199,36 +200,42 @@ class FocusSessionService : Service() {
         }
 
         sessionJob = scope.launch {
-            while (isActive && !stopClaim.isClaimed()) {
-                val elapsed = elapsedForSession()
+            // Failure in a sensor/Room/notification tick must not leave the
+            // foreground session running with a frozen timer and wake lock.
+            runCriticalSessionWorker(onFailure = {
+                stopSession(SessionStatus.INTERRUPTED)
+            }) {
+                while (isActive && !stopClaim.isClaimed()) {
+                    val elapsed = elapsedForSession()
 
-                if (FocusSessionTiming.shouldObserve(lastObservedSecond, elapsed)) {
-                    updateBehavior(elapsed)
-                    lastObservedSecond = elapsed
+                    if (FocusSessionTiming.shouldObserve(lastObservedSecond, elapsed)) {
+                        updateBehavior(elapsed)
+                        lastObservedSecond = elapsed
+                    }
+
+                    val snapshot = buildSnapshot()
+                    val runtime = buildRuntime(elapsed)
+                    SensorStateBus.publish(snapshot)
+                    SensorStateBus.publishRuntime(runtime)
+
+                    if (
+                        lastPersistSecond < 0L ||
+                        elapsed - lastPersistSecond >= SAMPLE_MS / 1000L
+                    ) {
+                        app.repository.addSample(snapshot.toEntity(sessionId))
+                        lastPersistSecond = elapsed
+                    }
+
+                    if (!isActive || stopClaim.isClaimed()) break
+                    updateForegroundText(runtime)
+
+                    if (elapsed >= plannedSeconds) {
+                        stopSession(SessionStatus.COMPLETED)
+                        break
+                    }
+
+                    delay(TICK_MS)
                 }
-
-                val snapshot = buildSnapshot()
-                val runtime = buildRuntime(elapsed)
-                SensorStateBus.publish(snapshot)
-                SensorStateBus.publishRuntime(runtime)
-
-                if (
-                    lastPersistSecond < 0L ||
-                    elapsed - lastPersistSecond >= SAMPLE_MS / 1000L
-                ) {
-                    app.repository.addSample(snapshot.toEntity(sessionId))
-                    lastPersistSecond = elapsed
-                }
-
-                if (!isActive || stopClaim.isClaimed()) break
-                updateForegroundText(runtime)
-
-                if (elapsed >= plannedSeconds) {
-                    stopSession(SessionStatus.COMPLETED)
-                    break
-                }
-
-                delay(TICK_MS)
             }
         }
 

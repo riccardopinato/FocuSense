@@ -6,6 +6,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -163,5 +165,52 @@ class FocusSessionStopClaimTest {
                 terminal.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
             }
         }
+    }
+
+    @Test
+    fun liveTickNormalCompletionDoesNotRequestInterruption() = runBlocking {
+        var requests = 0
+        runCriticalSessionWorker(onFailure = { requests++ }) { Unit }
+        assertEquals(0, requests)
+    }
+
+    @Test
+    fun liveTickFailureRequestsExactlyOneInterruptedTerminalPath() = runBlocking {
+        var requests = 0
+        var progressed = false
+        fun insertSample(): Unit = throw IllegalStateException("synthetic sample insert failure")
+        runCriticalSessionWorker(onFailure = { requests++ }) {
+            insertSample()
+            progressed = true
+        }
+        assertEquals(1, requests)
+        assertFalse(progressed)
+    }
+
+    @Test
+    fun workerCancellationIsRethrownAndDoesNotRequestInterruption() = runBlocking {
+        var requests = 0
+        try {
+            runCriticalSessionWorker(onFailure = { requests++ }) {
+                throw CancellationException("manual stop")
+            }
+            fail("Cancellation must escape the worker")
+        } catch (_: CancellationException) {
+            assertEquals(0, requests)
+        }
+    }
+
+    @Test
+    fun cancelledTickWithConcurrentFailureDoesNotRequestAnotherStop() = runBlocking {
+        var requests = 0
+        val worker = launch {
+            runCriticalSessionWorker(onFailure = { requests++ }) {
+                coroutineContext[Job]!!.cancel()
+                throw IllegalStateException("synthetic late Room failure")
+            }
+        }
+        worker.join()
+        assertTrue(worker.isCancelled)
+        assertEquals(0, requests)
     }
 }
