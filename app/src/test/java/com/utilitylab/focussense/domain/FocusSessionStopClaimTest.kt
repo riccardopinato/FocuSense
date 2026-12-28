@@ -8,6 +8,8 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -212,5 +214,87 @@ class FocusSessionStopClaimTest {
         worker.join()
         assertTrue(worker.isCancelled)
         assertEquals(0, requests)
+    }
+
+    @Test
+    fun optionalProfileReadFailureKeepsGenericCalibration() = runBlocking {
+        var profile = PersonalFocusProfile.generic()
+        val loaded = loadOptionalSessionProfile {
+            throw IllegalStateException("synthetic history read failure")
+        }
+        loaded?.let { profile = it }
+        assertNull(loaded)
+        assertEquals(PersonalFocusProfile.generic(), profile)
+    }
+
+    @Test
+    fun successfulOptionalProfileReadReturnsPersonalization() = runBlocking {
+        val expected = PersonalFocusProfile.generic().copy(confidencePercent = 42)
+        assertEquals(expected, loadOptionalSessionProfile { expected })
+    }
+
+    @Test
+    fun optionalProfileReadCancellationEscapes() = runBlocking {
+        try {
+            loadOptionalSessionProfile { throw CancellationException("service destroyed") }
+            fail("Cancellation must escape optional profile loading")
+        } catch (_: CancellationException) {
+            // Cancellation is not an ordinary lookup failure.
+        }
+    }
+
+    @Test
+    fun optionalProfileLateSuccessAndLateFailureCannotEscapeCancellation() = runBlocking {
+        for (failAfterCancel in listOf(false, true)) {
+            var published = false
+            val worker = launch {
+                val result = loadOptionalSessionProfile {
+                    coroutineContext[Job]!!.cancel()
+                    if (failAfterCancel) throw IllegalStateException("synthetic late read failure")
+                    PersonalFocusProfile.generic()
+                }
+                published = result != null
+            }
+            worker.join()
+            assertTrue(worker.isCancelled)
+            assertFalse(published)
+        }
+    }
+
+    @Test
+    fun optionalReadCancellationDoesNotAwaitNonCooperativeLookup() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var published = false
+        val worker = launch {
+            val value = loadOptionalSessionProfile {
+                withContext(NonCancellable) {
+                    started.complete(Unit)
+                    release.await()
+                    PersonalFocusProfile.generic()
+                }
+            }
+            published = value != null
+        }
+        try {
+            withTimeout(1_000L) { started.await() }
+            worker.cancel()
+            assertTrue(worker.isCancelled)
+            assertFalse(worker.isCompleted)
+        } finally {
+            release.complete(Unit)
+        }
+        worker.join()
+        assertFalse(published)
+    }
+
+    @Test
+    fun optionalProfilePublicationRequiresExactOwnedLiveSession() {
+        assertTrue(mayPublishSessionProfile(7L, 7L, 7L, false))
+        assertFalse(mayPublishSessionProfile(7L, 7L, 7L, true))
+        assertFalse(mayPublishSessionProfile(7L, 8L, 8L, false))
+        assertFalse(mayPublishSessionProfile(7L, 7L, 8L, false))
+        assertFalse(mayPublishSessionProfile(7L, 7L, null, false))
+        assertFalse(mayPublishSessionProfile(-1L, -1L, -1L, false))
     }
 }

@@ -33,3 +33,29 @@ internal suspend fun runCriticalSessionWorker(
         onFailure()
     }
 }
+
+/** A calibration read is optional; ordinary read failure keeps the generic profile. */
+internal suspend fun loadOptionalSessionProfile(
+    load: suspend () -> PersonalFocusProfile
+): PersonalFocusProfile? {
+    currentCoroutineContext().ensureActive()
+    return try {
+        val loaded = load()
+        currentCoroutineContext().ensureActive()
+        loaded
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        null
+    }
+}
+
+/** Called on the service main thread alongside session admission and terminal claim. */
+internal fun mayPublishSessionProfile(
+    requestedId: Long,
+    currentSessionId: Long,
+    admittedSessionId: Long?,
+    terminalClaimed: Boolean
+): Boolean = requestedId > 0L && requestedId == currentSessionId &&
+    requestedId == admittedSessionId && !terminalClaimed

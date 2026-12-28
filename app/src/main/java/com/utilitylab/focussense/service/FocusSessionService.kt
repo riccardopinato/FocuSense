@@ -23,6 +23,8 @@ import com.utilitylab.focussense.domain.FocusSessionStopClaim
 import com.utilitylab.focussense.domain.FocusSessionTiming
 import com.utilitylab.focussense.domain.cancelAndAwaitSessionWorkers
 import com.utilitylab.focussense.domain.runCriticalSessionWorker
+import com.utilitylab.focussense.domain.loadOptionalSessionProfile
+import com.utilitylab.focussense.domain.mayPublishSessionProfile
 import com.utilitylab.focussense.domain.FocusSessionAdmission.StopDecision
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
@@ -66,6 +68,7 @@ class FocusSessionService : Service() {
     private val terminalScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sessionJob: Job? = null
     private var postureJob: Job? = null
+    private var profileJob: Job? = null
 
     private lateinit var audio: AmbientAudioMonitor
     private lateinit var sensors: SensorFusionMonitor
@@ -74,7 +77,7 @@ class FocusSessionService : Service() {
     private var sessionId: Long = -1L
     private var admittedSessionId: Long? = null
     private var postureReminderCount = 0
-    private var personalProfile = PersonalFocusProfile.generic()
+    @Volatile private var personalProfile = PersonalFocusProfile.generic()
     private val stopClaim = FocusSessionStopClaim()
     private var audioActive = false
 
@@ -195,8 +198,18 @@ class FocusSessionService : Service() {
             return
         }
 
-        scope.launch(Dispatchers.IO) {
-            personalProfile = app.repository.buildPersonalProfile()
+        profileJob = scope.launch(Dispatchers.IO) {
+            // Calibration is optional; a failed history read must not tear down
+            // an already running session. The generic profile remains usable.
+            val loaded = loadOptionalSessionProfile {
+                app.repository.buildPersonalProfile()
+            } ?: return@launch
+            // Serialize publication with startup, the terminal claim and destruction.
+            withContext(Dispatchers.Main.immediate) {
+                if (mayPublishSessionProfile(id, sessionId, admittedSessionId, stopClaim.isClaimed())) {
+                    personalProfile = loaded
+                }
+            }
         }
 
         sessionJob = scope.launch {
@@ -207,13 +220,14 @@ class FocusSessionService : Service() {
             }) {
                 while (isActive && !stopClaim.isClaimed()) {
                     val elapsed = elapsedForSession()
+                    val tickProfile = personalProfile
 
                     if (FocusSessionTiming.shouldObserve(lastObservedSecond, elapsed)) {
-                        updateBehavior(elapsed)
+                        updateBehavior(elapsed, tickProfile)
                         lastObservedSecond = elapsed
                     }
 
-                    val snapshot = buildSnapshot()
+                    val snapshot = buildSnapshot(tickProfile)
                     val runtime = buildRuntime(elapsed)
                     SensorStateBus.publish(snapshot)
                     SensorStateBus.publishRuntime(runtime)
@@ -263,7 +277,7 @@ class FocusSessionService : Service() {
             plannedSeconds = plannedSeconds
         )
 
-    private fun updateBehavior(elapsed: Long) {
+    private fun updateBehavior(elapsed: Long, profile: PersonalFocusProfile) {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val interactive = pm.isInteractive
         val foreground = SensorStateBus.appForeground.value
@@ -281,7 +295,7 @@ class FocusSessionService : Service() {
         }
 
         val motionPeak = sensors.consumePeakMotion()
-        val personalizedTrigger = personalProfile.targets.stableMotionIndex + 5f
+        val personalizedTrigger = profile.targets.stableMotionIndex + 5f
         val threshold = max(strictness.motionTrigger, personalizedTrigger)
         val unstable = sensors.availability.accelerometer && motionPeak >= threshold
 
@@ -302,7 +316,7 @@ class FocusSessionService : Service() {
     private fun currentAvailability(): SensorAvailability =
         sensors.availability.copy(microphone = audioActive && audio.active)
 
-    private fun buildSnapshot(): LiveSensorSnapshot {
+    private fun buildSnapshot(profile: PersonalFocusProfile): LiveSensorSnapshot {
         val noise = audio.currentDbfs
         val light = sensors.lightLux
         val motion = sensors.motionIndex
@@ -318,15 +332,15 @@ class FocusSessionService : Service() {
             deviceStable = availability.accelerometer &&
                 motion < max(
                     strictness.motionTrigger,
-                    personalProfile.targets.stableMotionIndex + 5f
+                    profile.targets.stableMotionIndex + 5f
                 ),
             focusScore = FocusScoreEngine.liveScore(
                 noiseDbfs = noise,
                 lightLux = light,
                 motionIndex = motion,
-                targets = personalProfile.targets,
+                targets = profile.targets,
                 availability = availability,
-                weights = personalProfile.weights
+                weights = profile.weights
             ),
             sensorsAvailable = availability
         )
@@ -403,6 +417,8 @@ class FocusSessionService : Service() {
         val id = sessionId
         val stoppedAt = System.currentTimeMillis()
         val runtime = finalRuntimeSnapshot()
+        val terminalProfile = personalProfile
+        cancelProfileLookup()
         val availability =
             if (::sensors.isInitialized) currentAvailability()
             else SensorAvailability()
@@ -428,7 +444,7 @@ class FocusSessionService : Service() {
                                 app.repository.finalizeSession(
                                     sessionId = id,
                                     postureReminderCount = postureReminderCount,
-                                    profile = personalProfile,
+                                    profile = terminalProfile,
                                     availability = availability,
                                     runtime = runtime,
                                     stoppedAt = stoppedAt,
@@ -439,7 +455,7 @@ class FocusSessionService : Service() {
                             app.repository.finalizeSession(
                                 sessionId = id,
                                 postureReminderCount = postureReminderCount,
-                                profile = personalProfile,
+                                profile = terminalProfile,
                                 availability = availability,
                                 runtime = runtime,
                                 stoppedAt = stoppedAt,
@@ -466,6 +482,7 @@ class FocusSessionService : Service() {
 
     private fun failStart(id: Long, error: Throwable) {
         if (!stopClaim.tryClaim()) return
+        cancelProfileLookup()
         val tick = sessionJob
         val posture = postureJob
         sessionJob = null
@@ -495,6 +512,12 @@ class FocusSessionService : Service() {
             }
             finishTerminal()
         }
+    }
+
+    private fun cancelProfileLookup() {
+        // Optional computation never delays terminal persistence or resource teardown.
+        profileJob?.cancel()
+        profileJob = null
     }
 
     private fun finishTerminal() {
@@ -620,6 +643,7 @@ class FocusSessionService : Service() {
     }
 
     override fun onDestroy() {
+        cancelProfileLookup()
         if (sessionId > 0 && !stopClaim.isClaimed()) {
             beginTerminal(SessionStatus.INTERRUPTED)
         }
