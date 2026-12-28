@@ -143,6 +143,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val detailRequests = SessionDetailRequests()
     private val _selectedSession = MutableStateFlow<SessionDetailData?>(null)
     val selectedSession: StateFlow<SessionDetailData?> = _selectedSession.asStateFlow()
+    private val _detailError = MutableStateFlow<String?>(null)
+    val detailError: StateFlow<String?> = _detailError.asStateFlow()
 
     init {
         if (activeSessionId.value == null) {
@@ -178,15 +180,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openSessionDetail(sessionId: Long) {
         val ticket = detailRequests.open(sessionId)
         _selectedSession.value = null
+        _detailError.value = null
         viewModelScope.launch {
-            val result = app.repository.sessionDetail(sessionId)
-            if (detailRequests.accepts(ticket)) _selectedSession.value = result
+            detailRequests.read(
+                ticket = ticket,
+                load = { app.repository.sessionDetail(sessionId) },
+                publish = { result ->
+                    _selectedSession.value = result
+                    if (result == null) {
+                        _detailError.value = "Sessione non più disponibile. Verifica lo storico."
+                    }
+                },
+                onFailure = {
+                    _detailError.value = "Impossibile leggere il dettaglio. Tocca nuovamente la sessione per riprovare."
+                }
+            )
         }
     }
 
     fun closeSessionDetail() {
         detailRequests.close()
         _selectedSession.value = null
+        _detailError.value = null
     }
 
     fun startSession(
@@ -291,6 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (deleted) {
             if (detailRequests.invalidate(expected.id) || _selectedSession.value?.session?.id == expected.id) {
                 _selectedSession.value = null
+                _detailError.value = null
             }
             // Refresh derived data separately so a failure cannot change the confirmed delete result.
             viewModelScope.launch {

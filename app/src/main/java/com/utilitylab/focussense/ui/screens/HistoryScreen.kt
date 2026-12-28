@@ -51,6 +51,7 @@ import java.time.format.DateTimeFormatter
 fun HistoryScreen(vm: MainViewModel) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val detail by vm.selectedSession.collectAsStateWithLifecycle()
+    val detailError by vm.detailError.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
     var contextFilter by remember { mutableStateOf<SessionContext?>(null) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
@@ -141,6 +142,14 @@ fun HistoryScreen(vm: MainViewModel) {
             enabled = monetization.adsEnabled,
             modifier = Modifier.fillMaxWidth()
         )
+
+        detailError?.let {
+            Text(
+                text = it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
 
         when {
             sessions.isEmpty() -> Text("Nessuna sessione salvata.", color = FocuSenseTextMuted)
