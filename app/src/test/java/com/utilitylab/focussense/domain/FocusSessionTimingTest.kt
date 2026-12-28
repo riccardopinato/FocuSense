@@ -40,6 +40,22 @@ class FocusSessionTimingTest {
         assertEquals(0L, FocusSessionTiming.storedDurationSeconds(FocusRuntimeSnapshot()))
     }
 
+    @Test
+    fun processDeathRecoveryNeverInventsDurationBeyondPlanOrFromMissingTimestamps() {
+        val start = 10_000_000L
+        val planned = 1500L
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(start, null, planned))
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(start, start - 3_600_000L, planned))
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(start, start + 999, planned))
+        assertEquals(120L, FocusSessionTiming.recoveredDurationSeconds(start, start + 120_000L, planned))
+        assertEquals(1500L, FocusSessionTiming.recoveredDurationSeconds(start, start + 1_500_000L, planned))
+        assertEquals(1500L, FocusSessionTiming.recoveredDurationSeconds(start, start + 7_200_000L, planned))
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(start, start + 7_200_000L, 0L))
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(start, start + 7_200_000L, -5L))
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(Long.MIN_VALUE, Long.MAX_VALUE, planned))
+        assertEquals(0L, FocusSessionTiming.recoveredDurationSeconds(Long.MAX_VALUE, Long.MIN_VALUE, planned))
+    }
+
     private data class FakeClock(var realtimeMs: Long, var wallMs: Long) {
         fun advance(realMs: Long, wallMs: Long = realMs) {
             realtimeMs += realMs

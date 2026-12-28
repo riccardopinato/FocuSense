@@ -293,11 +293,13 @@ class FocusRepository(private val db: AppDatabase) {
     suspend fun recoverUnfinishedSessions(): Int {
         val unfinished = db.focusSessionDao().getUnfinished()
         unfinished.forEach { session ->
-            val lastTimestamp =
-                db.sensorSampleDao().lastTimestamp(session.id) ?: session.startedAt
-            val safeEnd = lastTimestamp.coerceAtLeast(session.startedAt)
-            val elapsed = ((safeEnd - session.startedAt) / 1000L)
-                .coerceAtLeast(0L)
+            val lastTimestamp = db.sensorSampleDao().lastTimestamp(session.id)
+            val safeEnd = FocusSessionTiming.wallEndTimestamp(session.startedAt, lastTimestamp ?: session.startedAt)
+            val elapsed = FocusSessionTiming.recoveredDurationSeconds(
+                startedAtMs = session.startedAt,
+                lastSampleMs = lastTimestamp,
+                plannedSeconds = session.plannedDurationMinutes * 60L
+            )
 
             db.focusSessionDao().update(
                 session.copy(
