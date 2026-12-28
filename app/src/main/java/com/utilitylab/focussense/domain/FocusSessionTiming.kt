@@ -17,6 +17,22 @@ internal object FocusSessionTiming {
     fun storedDurationSeconds(runtime: FocusRuntimeSnapshot): Long =
         runtime.elapsedSeconds.coerceIn(0L, runtime.plannedSeconds.coerceAtLeast(0L))
 
+    /**
+     * Process-death recovery has only persisted wall timestamps, not the live
+     * monotonic clock. Preserve a bounded estimate, never an impossible
+     * duration beyond the planned session, even after a wall-clock jump.
+     */
+    fun recoveredDurationSeconds(startedAtMs: Long, lastSampleMs: Long?, plannedSeconds: Long): Long {
+        if (lastSampleMs == null || lastSampleMs <= startedAtMs || plannedSeconds <= 0L) return 0L
+        val elapsedMs = try {
+            Math.subtractExact(lastSampleMs, startedAtMs)
+        } catch (_: ArithmeticException) {
+            // Corrupt/saturated timestamps cannot supply a useful estimate.
+            return 0L
+        }
+        return (elapsedMs / 1000L).coerceAtMost(plannedSeconds)
+    }
+
     /** Preserve actual civil stop time, without a reversed history interval after clock rollback. */
     fun wallEndTimestamp(startedAtMs: Long, stoppedAtMs: Long): Long =
         stoppedAtMs.coerceAtLeast(startedAtMs)

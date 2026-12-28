@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.utilitylab.focussense.data.local.AppDatabase
+import com.utilitylab.focussense.data.local.SensorSampleEntity
 import com.utilitylab.focussense.domain.FocusRuntimeSnapshot
 import com.utilitylab.focussense.domain.SessionStatus
 import kotlinx.coroutines.runBlocking
@@ -28,7 +29,7 @@ class TerminalPersistenceTest {
 
     @After fun close() { db.close() }
 
-    @Test fun terminalRetryCannotOverwriteCommittedEndStatusOrRatings() = runBlocking {
+    @Test fun terminalRetryAndProcessDeathRecoveryPreserveCommittedHistory() = runBlocking {
         val id = repo.createSession(25)
         val start = db.focusSessionDao().getById(id)!!.startedAt
         assertTrue(repo.finalizeSession(id,
@@ -45,5 +46,33 @@ class TerminalPersistenceTest {
         assertFalse(repo.finalizeSession(Long.MAX_VALUE,
             runtime = FocusRuntimeSnapshot(elapsedSeconds = 0, plannedSeconds = 1500),
             stoppedAt = start, requestedStatus = SessionStatus.INTERRUPTED))
+
+
+        // Existing unfinished row after a process death and forward wall-clock
+        // jump: keep civil time, but never persist more than the planned 25 min.
+        val unfinishedId = repo.createSession(25)
+        val unfinishedStart = db.focusSessionDao().getById(unfinishedId)!!.startedAt
+        val lastSample = unfinishedStart + 7_200_000L
+        repo.addSample(SensorSampleEntity(
+            sessionId = unfinishedId, timestamp = lastSample,
+            noiseDbfs = -60f, lightLux = 100f, motionIndex = 0f,
+            gyroMagnitude = 0f, deviceStable = true, faceUp = true
+        ))
+        val noSampleId = repo.createSession(5)
+        assertEquals(2, repo.recoverUnfinishedSessions())
+        val recovered = db.focusSessionDao().getById(unfinishedId)!!
+        assertEquals(lastSample, recovered.endedAt)
+        assertEquals(1500L, recovered.actualDurationSeconds)
+        assertEquals(SessionStatus.INTERRUPTED.name, recovered.sessionStatusKey)
+        assertNull(recovered.focusScore)
+        assertNull(recovered.environmentScore)
+        assertNull(recovered.integrityScore)
+        assertEquals(0, recovered.growthPoints)
+        val noSample = db.focusSessionDao().getById(noSampleId)!!
+        assertEquals(noSample.startedAt, noSample.endedAt)
+        assertEquals(0L, noSample.actualDurationSeconds)
+        assertEquals(0, repo.recoverUnfinishedSessions())
+        assertEquals(committed, db.focusSessionDao().getById(id))
+        assertEquals(recovered, db.focusSessionDao().getById(unfinishedId))
     }
 }
