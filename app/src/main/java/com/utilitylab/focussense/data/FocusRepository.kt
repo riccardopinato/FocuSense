@@ -1,5 +1,6 @@
 package com.utilitylab.focussense.data
 
+import androidx.room.withTransaction
 import com.utilitylab.focussense.data.local.AppDatabase
 import com.utilitylab.focussense.data.local.FocusSessionEntity
 import com.utilitylab.focussense.data.local.SensorSampleEntity
@@ -55,8 +56,11 @@ class FocusRepository(private val db: AppDatabase) {
         runtime: FocusRuntimeSnapshot,
         stoppedAt: Long,
         requestedStatus: SessionStatus = SessionStatus.COMPLETED
-    ) {
-        val session = db.focusSessionDao().getById(sessionId) ?: return
+    ): Boolean = db.withTransaction {
+        val session = db.focusSessionDao().getById(sessionId) ?: return@withTransaction false
+        // The first committed terminal record wins; duplicate or recovery
+        // callbacks cannot overwrite completed history or user ratings.
+        if (session.endedAt != null) return@withTransaction true
         val samples = db.sensorSampleDao().getForSession(sessionId)
         val summary = FocusScoreEngine.summarize(
             samples = samples,
@@ -130,6 +134,7 @@ class FocusRepository(private val db: AppDatabase) {
                 coreStageKey = core.name
             )
         )
+        true
     }
 
     suspend fun buildFocusTargets(): FocusTargets = buildPersonalProfile().targets
@@ -269,16 +274,12 @@ class FocusRepository(private val db: AppDatabase) {
         focusRating: Int?,
         postureRating: Int?,
         note: String
-    ) {
-        val s = db.focusSessionDao().getById(sessionId) ?: return
-        db.focusSessionDao().update(
-            s.copy(
-                selfFocusRating = focusRating?.coerceIn(1, 5),
-                postureRating = postureRating?.coerceIn(1, 5),
-                note = note.take(500)
-            )
-        )
-    }
+    ): Boolean = db.focusSessionDao().updateCompletedRatings(
+        sessionId = sessionId,
+        focusRating = focusRating?.coerceIn(1, 5),
+        postureRating = postureRating?.coerceIn(1, 5),
+        note = note.take(500)
+    ) == 1
 
     suspend fun cleanupRawSamples(daysToKeep: Int = 30): Int =
         db.sensorSampleDao().deleteOlderThan(
@@ -288,11 +289,13 @@ class FocusRepository(private val db: AppDatabase) {
     suspend fun recoverUnfinishedSessions(): Int {
         val unfinished = db.focusSessionDao().getUnfinished()
         unfinished.forEach { session ->
-            val lastTimestamp =
-                db.sensorSampleDao().lastTimestamp(session.id) ?: session.startedAt
-            val safeEnd = lastTimestamp.coerceAtLeast(session.startedAt)
-            val elapsed = ((safeEnd - session.startedAt) / 1000L)
-                .coerceAtLeast(0L)
+            val lastTimestamp = db.sensorSampleDao().lastTimestamp(session.id)
+            val safeEnd = FocusSessionTiming.wallEndTimestamp(session.startedAt, lastTimestamp ?: session.startedAt)
+            val elapsed = FocusSessionTiming.recoveredDurationSeconds(
+                startedAtMs = session.startedAt,
+                lastSampleMs = lastTimestamp,
+                plannedSeconds = session.plannedDurationMinutes * 60L
+            )
 
             db.focusSessionDao().update(
                 session.copy(

@@ -30,6 +30,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,8 @@ import com.utilitylab.focussense.ui.theme.FocuSenseGreen
 import com.utilitylab.focussense.ui.theme.FocuSensePurple
 import com.utilitylab.focussense.ui.theme.FocuSenseText
 import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private val PastelMint = Color(0xFFA8E6CF)
 private val PastelSky = Color(0xFFAEC6FF)
@@ -75,10 +79,11 @@ fun SessionScreen(
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val error by vm.sessionError.collectAsStateWithLifecycle()
     val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val admissionBusy by vm.sessionAdmissionBusy.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = context as? Activity
-    val sessionForRating = remember { mutableStateOf<Long?>(activeSessionId) }
-    val showRating = remember { mutableStateOf(false) }
+    val sessionForRating = rememberSaveable { mutableStateOf<Long?>(activeSessionId) }
+    val showRating = rememberSaveable { mutableStateOf(false) }
     val controlsVisible = remember { mutableStateOf(false) }
 
     LaunchedEffect(activeSessionId, error) {
@@ -160,34 +165,38 @@ fun SessionScreen(
             )
         }
 
-        !showRating.value -> {
+        !showRating.value || sessionForRating.value == null -> {
             Box(
                 Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "Finalizzo la sessione…",
-                    color = FocuSenseTextMuted
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "Finalizzo la sessione…",
+                        color = FocuSenseTextMuted
+                    )
+                    if (sessionForRating.value == null && activeSessionId == null && !admissionBusy) {
+                        TextButton(onClick = close) { Text("Torna alla Home") }
+                    }
+                }
             }
         }
     }
 
-    if (showRating.value) {
-        RatingDialog(
-            onSave = { focus, note ->
-                sessionForRating.value?.let {
-                    vm.saveRatings(it, focus, null, note)
-                }
-                sessionForRating.value = null
-                showRating.value = false
-                close()
-            },
-            onSkip = {
+    val ratingId = sessionForRating.value
+    if (showRating.value && ratingId != null && activeSessionId == null && error == null) {
+        val finishRating: () -> Unit = {
+            if (sessionForRating.value == ratingId && vm.activeSessionId.value == null && vm.sessionError.value == null) {
                 sessionForRating.value = null
                 showRating.value = false
                 close()
             }
+        }
+        RatingDialog(
+            sessionId = ratingId,
+            onSave = { focus, note -> vm.saveRatings(ratingId, focus, null, note) },
+            onSaved = finishRating,
+            onSkip = finishRating
         )
     }
 }
@@ -503,14 +512,19 @@ private fun SessionResultScreen(
 
 @Composable
 private fun RatingDialog(
-    onSave: (Int, String) -> Unit,
+    sessionId: Long,
+    onSave: suspend (Int, String) -> Boolean,
+    onSaved: () -> Unit,
     onSkip: () -> Unit
 ) {
-    val focus = remember { mutableIntStateOf(4) }
-    val note = remember { mutableStateOf("") }
+    val focus = rememberSaveable(sessionId) { mutableIntStateOf(4) }
+    val note = rememberSaveable(sessionId) { mutableStateOf("") }
+    val saving = remember(sessionId) { mutableStateOf(false) }
+    val saveError = remember(sessionId) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     AlertDialog(
-        onDismissRequest = onSkip,
+        onDismissRequest = { if (!saving.value) onSkip() },
         title = {
             Text(
                 "Quanto eri concentrato?",
@@ -527,26 +541,50 @@ private fun RatingDialog(
                     value = focus.intValue.toFloat(),
                     onValueChange = { focus.intValue = it.toInt() },
                     valueRange = 1f..5f,
-                    steps = 3
+                    steps = 3,
+                    enabled = !saving.value
                 )
                 OutlinedTextField(
                     value = note.value,
-                    onValueChange = { note.value = it },
+                    enabled = !saving.value,
+                    onValueChange = { note.value = it.take(500) },
                     label = { Text("Nota facoltativa") }
                 )
+                saveError.value?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Button(
+                enabled = !saving.value,
                 onClick = {
-                    onSave(focus.intValue, note.value)
+                    if (!saving.value) {
+                        val submittedFocus = focus.intValue
+                        val submittedNote = note.value
+                        saving.value = true
+                        saveError.value = null
+                        scope.launch {
+                            try {
+                                if (onSave(submittedFocus, submittedNote)) {
+                                    onSaved()
+                                } else {
+                                    saveError.value = "Sessione non più disponibile. Nessuna valutazione salvata."
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                saveError.value = "Salvataggio non confermato. Puoi riprovare."
+                            } finally {
+                                saving.value = false
+                            }
+                        }
+                    }
                 }
             ) {
-                Text("Salva")
+                Text(if (saving.value) "Salvataggio…" else "Salva")
             }
         },
         dismissButton = {
-            TextButton(onClick = onSkip) { Text("Salta") }
+            TextButton(enabled = !saving.value, onClick = { if (!saving.value) onSkip() }) { Text("Salta") }
         }
     )
 }
