@@ -311,7 +311,15 @@ fun ProfileScreen(vm: MainViewModel) {
         ) {
             NeonSectionHeader(title = "Privacy e limiti")
             Text(
-                "L'audio non viene registrato né salvato: restano solo valori numerici dBFS e dati dei sensori sul dispositivo.",
+                "FocuSense elabora localmente i campioni audio per stimare il livello dBFS, senza conservare registrazioni audio. Anche luce e movimento sono analizzati sul dispositivo.",
+                color = FocuSenseTextMuted
+            )
+            Text(
+                "Android può includere i dati dei sensori, le sessioni e le preferenze salvati nel backup cloud o nel trasferimento tra dispositivi, quando abilitati.",
+                color = FocuSenseTextMuted
+            )
+            Text(
+                "Annunci AdMob, consenso (UMP), acquisti Google Play e accesso Google facoltativo usano servizi separati dal monitoraggio locale, quando disponibili.",
                 color = FocuSenseTextMuted
             )
             Text(
