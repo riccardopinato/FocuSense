@@ -39,7 +39,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
 
     val body = when (page) {
         0 -> "Durante una sessione FocuSense misura quanto lasci in pace il telefono. Pickup, movimento e uscite dall'app riducono la Focus Integrity. Spegnere lo schermo non è una penalità."
-        1 -> "Rumore e luce vengono analizzati localmente. Dopo ogni sessione dai un voto al tuo focus: FocuSense usa quelle valutazioni per capire quali condizioni ricorrono quando lavori meglio."
+        1 -> "Rumore e luce sono analizzati localmente. I voti aiutano a capire quando lavori meglio. I dati salvati possono essere inclusi nel backup o nel trasferimento Android."
         else -> "Ogni sessione completata crea un Focus Core. Più proteggi la concentrazione, più il Core evolve. I risultati restano nel Sanctuary e alimentano livelli, streak e obiettivi."
     }
 
@@ -107,7 +107,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
         } else {
             NeonPrimaryButton(
                 text = "Inizia con FocuSense",
-                subtitle = "Tutto il monitoraggio resta sul dispositivo",
+                subtitle = "Annunci e servizi Google separati, se disponibili.",
                 onClick = onDone,
                 modifier = Modifier.fillMaxWidth()
             )
