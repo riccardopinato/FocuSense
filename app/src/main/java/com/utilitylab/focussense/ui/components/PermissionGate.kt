@@ -37,6 +37,7 @@ fun PermissionAwareStartButton(
     enabled: Boolean,
     label: String,
     modifier: Modifier = Modifier,
+    calmStyle: Boolean = false,
     onReady: () -> Unit
 ) {
     val context = LocalContext.current
@@ -52,15 +53,26 @@ fun PermissionAwareStartButton(
         )
     }
 
-    NeonPrimaryButton(
-        text = label,
-        subtitle = "Analisi locale dei sensori",
-        enabled = enabled,
-        modifier = modifier,
-        onClick = {
-            if (hasCorePermissions(context)) onReady() else explain.value = true
-        }
-    )
+    val onStartClick = {
+        if (hasCorePermissions(context)) onReady() else explain.value = true
+    }
+    if (calmStyle) {
+        CalmHomeAction(
+            text = label,
+            subtitle = "Analisi locale dei sensori",
+            enabled = enabled,
+            modifier = modifier,
+            onClick = onStartClick
+        )
+    } else {
+        NeonPrimaryButton(
+            text = label,
+            subtitle = "Analisi locale dei sensori",
+            enabled = enabled,
+            modifier = modifier,
+            onClick = onStartClick
+        )
+    }
 
     if (denied.value) {
         AlertDialog(
