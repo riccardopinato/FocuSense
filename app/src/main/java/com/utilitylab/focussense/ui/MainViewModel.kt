@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.utilitylab.focussense.FocusSenseApp
+import com.utilitylab.focussense.auth.GoogleAccountManager
 import com.utilitylab.focussense.data.AppPreferences
 import com.utilitylab.focussense.data.SessionDetailData
 import com.utilitylab.focussense.data.local.FocusSessionEntity
@@ -21,6 +22,7 @@ import com.utilitylab.focussense.domain.GamificationEngine
 import com.utilitylab.focussense.domain.GamificationProgress
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
+import com.utilitylab.focussense.domain.ProfileMutationCoordinator
 import com.utilitylab.focussense.domain.ProfileRefreshRequests
 import com.utilitylab.focussense.domain.SessionContext
 import com.utilitylab.focussense.domain.SessionDetailRequests
@@ -350,20 +352,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveGoogleProfile(
-        uniqueId: String,
-        email: String,
-        name: String,
-        photoUri: String?
-    ) {
-        viewModelScope.launch {
-            app.preferences.saveGoogleProfile(uniqueId, email, name, photoUri)
-        }
-    }
+    private val profileMutations = ProfileMutationCoordinator()
 
-    fun clearGoogleProfile() {
-        viewModelScope.launch { app.preferences.clearGoogleProfile() }
-    }
+    suspend fun linkGoogleProfile(activity: Activity, serverClientId: String) =
+        profileMutations.link(
+            signIn = { GoogleAccountManager(activity).signIn(serverClientId) },
+            save = { profile ->
+                app.preferences.saveGoogleProfile(
+                    profile.uniqueId, profile.email, profile.displayName, profile.photoUri
+                )
+            }
+        )
+
+    suspend fun unlinkGoogleProfile(activity: Activity) =
+        profileMutations.unlink(
+            clearCredential = { GoogleAccountManager(activity).signOut() },
+            clearLocal = { app.preferences.clearGoogleProfile() }
+        )
 
     fun purchasePro(activity: Activity) {
         app.monetization.purchasePro(activity)
