@@ -124,6 +124,8 @@ internal fun CalmHomeAction(
 @Composable
 internal fun CalmHomeOverview(
     overview: HomeOverviewData,
+    historyAvailable: Boolean = true,
+    historyCurrent: Boolean = true,
     active: Boolean,
     defaultMinutes: Int,
     strictnessLabel: String,
@@ -157,18 +159,22 @@ internal fun CalmHomeOverview(
                 drawCircle(p.sage, radius = size.minDimension * .13f)
             }
             Text(
-                if (!overview.hasEndedSessions) "Pronto a iniziare"
+                if (!historyAvailable) "Riepilogo non disponibile"
+                else if (!overview.hasEndedSessions && !historyCurrent) "Ultimo riepilogo disponibile"
+                else if (!overview.hasEndedSessions) "Pronto a iniziare"
                 else if (overview.recentScore == null) "Riepilogo non disponibile"
                 else "Session Score recente",
                 style = MaterialTheme.typography.titleMedium,
                 color = p.text,
                 textAlign = TextAlign.Center
             )
-            overview.recentScore?.let {
+            overview.recentScore?.takeIf { historyAvailable }?.let {
                 Text("$it/100", style = MaterialTheme.typography.displaySmall, color = p.text)
             }
             Text(
                 when {
+                    !historyAvailable -> "In attesa di uno storico confermato."
+                    !overview.hasEndedSessions && !historyCurrent -> "L'ultima lettura non mostrava sessioni concluse."
                     !overview.hasEndedSessions -> "Crea il tuo primo Focus Core"
                     overview.recentScore == null -> "Nessun punteggio registrato nelle sessioni recenti."
                     else -> "Media disponibile delle ultime 7 sessioni"
@@ -205,7 +211,7 @@ internal fun CalmHomeOverview(
         }
         startAction()
 
-        if (overview.hasEndedSessions) {
+        if (historyAvailable && overview.hasEndedSessions) {
             Text("Ultima sessione", style = MaterialTheme.typography.titleMedium, color = p.text)
             val metrics = listOf(
                 "Ambiente" to (overview.environment?.let { "$it/100" } ?: "—"),

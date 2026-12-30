@@ -48,6 +48,7 @@ import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
 @Composable
 fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val progress by vm.gamificationProgress.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
@@ -100,6 +101,8 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
 
         CalmHomeOverview(
             overview = overview,
+            historyAvailable = historyAvailability.hasEmission,
+            historyCurrent = historyAvailability.isCurrent,
             active = active != null,
             defaultMinutes = prefs.defaultSessionMinutes,
             strictnessLabel = prefs.defaultStrictness.label,
@@ -123,7 +126,7 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
             }
         }
 
-        latest?.let { session ->
+        latest?.takeIf { historyAvailability.hasEmission }?.let { session ->
             val stage = FocusCoreStage.fromKey(session.coreStageKey)
             val status = SessionStatus.fromKey(session.sessionStatusKey)
             if (stage != FocusCoreStage.NONE) {
@@ -159,7 +162,7 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
             }
         }
 
-        NeonCard(
+        if (historyAvailability.hasEmission) NeonCard(
             modifier = Modifier.fillMaxWidth(),
             accent = FocuSenseGreen
         ) {
@@ -173,7 +176,7 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
             )
         }
 
-        if (completed.isNotEmpty()) {
+        if (historyAvailability.hasEmission && completed.isNotEmpty()) {
             NeonCard(
                 modifier = Modifier.fillMaxWidth(),
                 accent = FocuSensePurple

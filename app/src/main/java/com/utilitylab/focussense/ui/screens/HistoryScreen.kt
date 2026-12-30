@@ -16,6 +16,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun HistoryScreen(vm: MainViewModel) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
     val detail by vm.selectedSession.collectAsStateWithLifecycle()
     val detailError by vm.detailError.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
@@ -59,6 +61,15 @@ fun HistoryScreen(vm: MainViewModel) {
     var deleteBusy by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     val deleteScope = rememberCoroutineScope()
+
+    LaunchedEffect(historyAvailability, deleteBusy) {
+        if (!historyAvailability.isCurrent && !deleteBusy) {
+            // Require a new confirmation after a fresh read. Do not interrupt
+            // an already admitted, identity-checked deletion transaction.
+            pendingDelete = null
+            deleteError = null
+        }
+    }
 
     val allTags = remember(sessions) {
         sessions.flatMap { SessionTagCodec.decode(it.tagsCsv) }
@@ -85,7 +96,11 @@ fun HistoryScreen(vm: MainViewModel) {
     ) {
         NeonSectionHeader(
             title = "Storico",
-            subtitle = "${sessions.size} sessioni salvate"
+            subtitle = when {
+                !historyAvailability.hasEmission -> "Nessuna lettura confermata"
+                !historyAvailability.isCurrent -> "${sessions.size} sessioni · ultima lettura"
+                else -> "${sessions.size} sessioni salvate"
+            }
         )
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -152,8 +167,20 @@ fun HistoryScreen(vm: MainViewModel) {
         }
 
         when {
-            sessions.isEmpty() -> Text("Nessuna sessione salvata.", color = FocuSenseTextMuted)
-            filtered.isEmpty() -> Text("Nessuna sessione corrisponde ai filtri.", color = FocuSenseTextMuted)
+            !historyAvailability.hasEmission -> Text(
+                if (historyAvailability.failed) "Storico non disponibile." else "Lettura dello storico…",
+                color = FocuSenseTextMuted
+            )
+            sessions.isEmpty() -> Text(
+                if (historyAvailability.isCurrent) "Nessuna sessione salvata."
+                else "L'ultima lettura non mostrava sessioni.",
+                color = FocuSenseTextMuted
+            )
+            filtered.isEmpty() -> Text(
+                if (historyAvailability.isCurrent) "Nessuna sessione corrisponde ai filtri."
+                else "Nessuna corrispondenza nell'ultima lettura.",
+                color = FocuSenseTextMuted
+            )
             else -> LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -161,11 +188,12 @@ fun HistoryScreen(vm: MainViewModel) {
                 items(filtered, key = { it.id }) { session ->
                     HistoryCard(
                         session = session,
+                        canDelete = historyAvailability.isCurrent,
                         onOpen = {
                             if (pendingDelete == null && !deleteBusy) vm.openSessionDetail(session.id)
                         },
                         onDelete = {
-                            if (session.endedAt != null && pendingDelete == null && !deleteBusy) {
+                            if (vm.historyReadAvailability.value.isCurrent && session.endedAt != null && pendingDelete == null && !deleteBusy) {
                                 pendingDelete = session
                                 deleteError = null
                             }
@@ -192,11 +220,11 @@ fun HistoryScreen(vm: MainViewModel) {
                 }
             },
             confirmButton = {
-                if (deleteError == null) {
+                if (deleteError == null && historyAvailability.isCurrent) {
                     Button(
                         enabled = !deleteBusy,
                         onClick = {
-                            if (deleteBusy || deleteError != null) return@Button
+                            if (deleteBusy || deleteError != null || !vm.historyReadAvailability.value.isCurrent) return@Button
                             deleteBusy = true
                             deleteScope.launch {
                                 try {
@@ -234,6 +262,7 @@ fun HistoryScreen(vm: MainViewModel) {
 @Composable
 private fun HistoryCard(
     session: FocusSessionEntity,
+    canDelete: Boolean,
     onOpen: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -308,7 +337,7 @@ private fun HistoryCard(
                 color = FocuSenseCyan,
                 style = MaterialTheme.typography.labelLarge
             )
-            if (session.endedAt != null) {
+            if (canDelete && session.endedAt != null) {
                 Text(
                     "Elimina",
                     modifier = Modifier.clickable(onClick = onDelete),
