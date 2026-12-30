@@ -22,6 +22,7 @@ import com.utilitylab.focussense.domain.GamificationEngine
 import com.utilitylab.focussense.domain.GamificationProgress
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
+import com.utilitylab.focussense.domain.PreferenceWriteErrors
 import com.utilitylab.focussense.domain.ProfileMutationCoordinator
 import com.utilitylab.focussense.domain.ProfileRefreshRequests
 import com.utilitylab.focussense.domain.SessionContext
@@ -60,6 +61,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.WhileSubscribed(5_000),
         AppPreferences()
     )
+
+    private val preferenceWriteErrors = PreferenceWriteErrors()
+    val preferenceWriteError = preferenceWriteErrors.failed
 
     val live: StateFlow<LiveSensorSnapshot> = SensorStateBus.live
     val runtime = SensorStateBus.runtime
@@ -320,36 +324,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return deleted
     }
 
+    private fun savePreference(write: suspend () -> Unit) {
+        viewModelScope.launch { preferenceWriteErrors.save(write) }
+    }
+
+    fun dismissPreferenceWriteError() = preferenceWriteErrors.dismiss()
+
     fun setSessionMinutes(value: Int) {
-        viewModelScope.launch { app.preferences.setDefaultSessionMinutes(value) }
+        savePreference { app.preferences.setDefaultSessionMinutes(value) }
     }
 
     fun setDefaultStrictness(value: FocusStrictness) {
-        viewModelScope.launch { app.preferences.setDefaultStrictness(value) }
+        savePreference { app.preferences.setDefaultStrictness(value) }
     }
 
     fun setFocusDisplayEnabled(enabled: Boolean) {
-        viewModelScope.launch { app.preferences.setFocusDisplayEnabled(enabled) }
+        savePreference { app.preferences.setFocusDisplayEnabled(enabled) }
     }
 
     fun completeOnboarding() {
-        viewModelScope.launch { app.preferences.setOnboardingComplete(true) }
+        savePreference { app.preferences.setOnboardingComplete(true) }
     }
 
     fun setPostureReminder(enabled: Boolean, minutes: Int) {
-        viewModelScope.launch { app.preferences.setPostureReminder(enabled, minutes) }
+        savePreference { app.preferences.setPostureReminder(enabled, minutes) }
     }
 
     fun setContinuityFeedbackEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            app.preferences.setContinuityFeedbackEnabled(enabled)
-        }
+        savePreference { app.preferences.setContinuityFeedbackEnabled(enabled) }
     }
 
     fun setWeeklyGoals(sessionGoal: Int, minuteGoal: Int) {
-        viewModelScope.launch {
-            app.preferences.setWeeklyGoals(sessionGoal, minuteGoal)
-        }
+        savePreference { app.preferences.setWeeklyGoals(sessionGoal, minuteGoal) }
     }
 
     private val profileMutations = ProfileMutationCoordinator()
