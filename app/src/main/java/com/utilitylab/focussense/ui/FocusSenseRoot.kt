@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +57,20 @@ private data class Tab(
 @Composable
 fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val preferenceWriteError by vm.preferenceWriteError.collectAsStateWithLifecycle()
+
+    // Also reachable before onboarding completes; never turn a failed write
+    // into an apparent successful navigation or unrelated session failure.
+    if (preferenceWriteError) {
+        AlertDialog(
+            onDismissRequest = vm::dismissPreferenceWriteError,
+            title = { Text("Salvataggio non confermato") },
+            text = { Text("Impossibile confermare le modifiche alle preferenze. Verifica le impostazioni e riprova.") },
+            confirmButton = {
+                TextButton(onClick = vm::dismissPreferenceWriteError) { Text("Chiudi") }
+            }
+        )
+    }
 
     if (!prefs.onboardingComplete) {
         FocuSenseBackdrop {
