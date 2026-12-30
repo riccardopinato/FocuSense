@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -22,30 +23,73 @@ fun hasCorePermissions(context: android.content.Context): Boolean =
         Manifest.permission.RECORD_AUDIO
     ) == PackageManager.PERMISSION_GRANTED
 
+// Notification permission is not a session admission requirement.
+internal fun dispatchMicrophonePermissionResult(
+    granted: Boolean,
+    onReady: () -> Unit,
+    onDenied: () -> Unit
+) {
+    if (granted) onReady() else onDenied()
+}
+
 @Composable
 fun PermissionAwareStartButton(
     enabled: Boolean,
     label: String,
     modifier: Modifier = Modifier,
+    calmStyle: Boolean = false,
     onReady: () -> Unit
 ) {
     val context = LocalContext.current
     val explain = remember { mutableStateOf(false) }
+    val denied = rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result[Manifest.permission.RECORD_AUDIO] == true) onReady()
+    ) {
+        dispatchMicrophonePermissionResult(
+            granted = hasCorePermissions(context),
+            onReady = onReady,
+            onDenied = { denied.value = true }
+        )
     }
 
-    NeonPrimaryButton(
-        text = label,
-        subtitle = "Analisi locale dei sensori",
-        enabled = enabled,
-        modifier = modifier,
-        onClick = {
-            if (hasCorePermissions(context)) onReady() else explain.value = true
-        }
-    )
+    val onStartClick = {
+        if (hasCorePermissions(context)) onReady() else explain.value = true
+    }
+    if (calmStyle) {
+        CalmHomeAction(
+            text = label,
+            subtitle = "Analisi locale dei sensori",
+            enabled = enabled,
+            modifier = modifier,
+            onClick = onStartClick
+        )
+    } else {
+        NeonPrimaryButton(
+            text = label,
+            subtitle = "Analisi locale dei sensori",
+            enabled = enabled,
+            modifier = modifier,
+            onClick = onStartClick
+        )
+    }
+
+    if (denied.value) {
+        AlertDialog(
+            onDismissRequest = { denied.value = false },
+            title = { Text("Microfono non autorizzato", color = FocuSenseText) },
+            text = {
+                Text(
+                    "La sessione non è stata avviata. Puoi riprovare con Avvia Focus Core; " +
+                        "se Android non mostra più la richiesta, autorizza il microfono " +
+                        "nelle impostazioni dell'app."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { denied.value = false }) { Text("OK") }
+            }
+        )
+    }
 
     if (explain.value) {
         AlertDialog(
@@ -53,7 +97,8 @@ fun PermissionAwareStartButton(
             title = { Text("Permesso microfono", color = FocuSenseText) },
             text = {
                 Text(
-                    "FocuSense usa il microfono soltanto per stimare il livello sonoro relativo. " +
+                    "Per avviare una sessione è necessario autorizzare il microfono. " +
+                        "FocuSense lo usa soltanto per stimare il livello sonoro relativo. " +
                         "Non salva né trasmette registrazioni audio."
                 )
             },

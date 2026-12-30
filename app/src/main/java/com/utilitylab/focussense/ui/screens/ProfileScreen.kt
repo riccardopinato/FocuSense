@@ -24,8 +24,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.utilitylab.focussense.R
-import com.utilitylab.focussense.auth.GoogleAccountManager
 import com.utilitylab.focussense.domain.FocusStrictness
+import com.utilitylab.focussense.domain.ProfileMutationCoordinator.Outcome
 import com.utilitylab.focussense.ui.MainViewModel
 import com.utilitylab.focussense.ui.components.CalibrationCard
 import com.utilitylab.focussense.ui.components.NeonCard
@@ -38,7 +38,18 @@ import com.utilitylab.focussense.ui.theme.FocuSenseGreen
 import com.utilitylab.focussense.ui.theme.FocuSensePurple
 import com.utilitylab.focussense.ui.theme.FocuSenseText
 import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+
+private fun profileMessage(outcome: Outcome): String = when (outcome) {
+    Outcome.LINKED -> "Account collegato"
+    Outcome.LOCAL_UNLINKED -> "Profilo locale scollegato"
+    Outcome.LOCAL_UNLINKED_CREDENTIAL_CLEAR_FAILED -> "Profilo locale scollegato; rimozione dello stato Google non confermata."
+    Outcome.SIGN_IN_FAILED -> "Accesso Google non riuscito. Verifica la configurazione e riprova."
+    Outcome.SAVE_FAILED -> "Salvataggio del profilo non confermato. Verifica lo stato e riprova."
+    Outcome.CLEAR_FAILED -> "Rimozione del profilo locale non confermata. Riprova."
+    Outcome.BUSY -> "Operazione profilo già in corso."
+}
 
 @Composable
 fun ProfileScreen(vm: MainViewModel) {
@@ -49,6 +60,7 @@ fun ProfileScreen(vm: MainViewModel) {
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val message = remember { mutableStateOf<String?>(null) }
+    val profileBusy = remember { mutableStateOf(false) }
     val serverClientId = stringResource(R.string.google_server_client_id)
 
     LaunchedEffect(Unit) { vm.refreshPersonalProfile() }
@@ -201,13 +213,19 @@ fun ProfileScreen(vm: MainViewModel) {
                 Text(prefs.googleEmail, color = FocuSenseTextMuted)
                 NeonOutlineButton(
                     text = "Esci dall'account",
+                    enabled = !profileBusy.value,
                     onClick = {
-                        if (activity != null) {
-                            scope.launch {
-                                runCatching {
-                                    GoogleAccountManager(activity).signOut()
+                        if (activity != null && !profileBusy.value) {
+                            profileBusy.value = true
+                            message.value = null
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    message.value = profileMessage(
+                                        vm.unlinkGoogleProfile(activity)
+                                    )
+                                } finally {
+                                    profileBusy.value = false
                                 }
-                                vm.clearGoogleProfile()
                             }
                         }
                     }
@@ -223,26 +241,19 @@ fun ProfileScreen(vm: MainViewModel) {
                 )
                 NeonPrimaryButton(
                     text = "Accedi con Google",
+                    enabled = !profileBusy.value,
                     onClick = {
-                        if (activity != null) {
+                        if (activity != null && !profileBusy.value) {
+                            profileBusy.value = true
+                            message.value = null
                             scope.launch {
-                                val manager = GoogleAccountManager(activity)
-                                runCatching {
-                                    manager.signIn(serverClientId)
+                                try {
+                                    message.value = profileMessage(
+                                        vm.linkGoogleProfile(activity, serverClientId)
+                                    )
+                                } finally {
+                                    profileBusy.value = false
                                 }
-                                    .onSuccess { p ->
-                                        vm.saveGoogleProfile(
-                                            p.uniqueId,
-                                            p.email,
-                                            p.displayName,
-                                            p.photoUri
-                                        )
-                                        message.value = "Account collegato"
-                                    }
-                                    .onFailure {
-                                        message.value =
-                                            it.message ?: "Accesso non riuscito"
-                                    }
                             }
                         }
                     },
@@ -276,12 +287,7 @@ fun ProfileScreen(vm: MainViewModel) {
                 )
                 Switch(
                     checked = prefs.postureReminderEnabled,
-                    onCheckedChange = {
-                        vm.setPostureReminder(
-                            it,
-                            prefs.postureReminderMinutes
-                        )
-                    }
+                    onCheckedChange = vm::setPostureReminderEnabled
                 )
             }
             Row(
@@ -292,12 +298,7 @@ fun ProfileScreen(vm: MainViewModel) {
                     NeonPill(
                         text = "$minutes min",
                         selected = prefs.postureReminderMinutes == minutes,
-                        onClick = {
-                            vm.setPostureReminder(
-                                prefs.postureReminderEnabled,
-                                minutes
-                            )
-                        },
+                        onClick = { vm.setPostureReminderMinutes(minutes) },
                         modifier = Modifier.weight(1f),
                         accent = FocuSenseGreen
                     )
@@ -311,7 +312,15 @@ fun ProfileScreen(vm: MainViewModel) {
         ) {
             NeonSectionHeader(title = "Privacy e limiti")
             Text(
-                "L'audio non viene registrato né salvato: restano solo valori numerici dBFS e dati dei sensori sul dispositivo.",
+                "FocuSense elabora localmente i campioni audio per stimare il livello dBFS, senza conservare registrazioni audio. Anche luce e movimento sono analizzati sul dispositivo.",
+                color = FocuSenseTextMuted
+            )
+            Text(
+                "Android può includere i dati dei sensori, le sessioni e le preferenze salvati nel backup cloud o nel trasferimento tra dispositivi, quando abilitati.",
+                color = FocuSenseTextMuted
+            )
+            Text(
+                "Annunci AdMob, consenso (UMP), acquisti Google Play e accesso Google facoltativo usano servizi separati dal monitoraggio locale, quando disponibili.",
                 color = FocuSenseTextMuted
             )
             Text(

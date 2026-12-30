@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.utilitylab.focussense.FocusSenseApp
+import com.utilitylab.focussense.auth.GoogleAccountManager
 import com.utilitylab.focussense.data.AppPreferences
 import com.utilitylab.focussense.data.SessionDetailData
 import com.utilitylab.focussense.data.local.FocusSessionEntity
@@ -21,6 +22,8 @@ import com.utilitylab.focussense.domain.GamificationEngine
 import com.utilitylab.focussense.domain.GamificationProgress
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
+import com.utilitylab.focussense.domain.PreferenceWriteErrors
+import com.utilitylab.focussense.domain.ProfileMutationCoordinator
 import com.utilitylab.focussense.domain.ProfileRefreshRequests
 import com.utilitylab.focussense.domain.SessionContext
 import com.utilitylab.focussense.domain.SessionDetailRequests
@@ -58,6 +61,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.WhileSubscribed(5_000),
         AppPreferences()
     )
+
+    private val preferenceWriteErrors = PreferenceWriteErrors()
+    val preferenceWriteError = preferenceWriteErrors.failed
 
     val live: StateFlow<LiveSensorSnapshot> = SensorStateBus.live
     val runtime = SensorStateBus.runtime
@@ -318,52 +324,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return deleted
     }
 
+    private fun savePreference(write: suspend () -> Unit) {
+        viewModelScope.launch { preferenceWriteErrors.save(write) }
+    }
+
+    fun dismissPreferenceWriteError() = preferenceWriteErrors.dismiss()
+
     fun setSessionMinutes(value: Int) {
-        viewModelScope.launch { app.preferences.setDefaultSessionMinutes(value) }
+        savePreference { app.preferences.setDefaultSessionMinutes(value) }
     }
 
     fun setDefaultStrictness(value: FocusStrictness) {
-        viewModelScope.launch { app.preferences.setDefaultStrictness(value) }
+        savePreference { app.preferences.setDefaultStrictness(value) }
     }
 
     fun setFocusDisplayEnabled(enabled: Boolean) {
-        viewModelScope.launch { app.preferences.setFocusDisplayEnabled(enabled) }
+        savePreference { app.preferences.setFocusDisplayEnabled(enabled) }
     }
 
     fun completeOnboarding() {
-        viewModelScope.launch { app.preferences.setOnboardingComplete(true) }
+        savePreference { app.preferences.setOnboardingComplete(true) }
     }
 
     fun setPostureReminder(enabled: Boolean, minutes: Int) {
-        viewModelScope.launch { app.preferences.setPostureReminder(enabled, minutes) }
+        savePreference { app.preferences.setPostureReminder(enabled, minutes) }
+    }
+
+    fun setPostureReminderEnabled(enabled: Boolean) {
+        savePreference { app.preferences.setPostureReminderEnabled(enabled) }
+    }
+
+    fun setPostureReminderMinutes(minutes: Int) {
+        savePreference { app.preferences.setPostureReminderMinutes(minutes) }
     }
 
     fun setContinuityFeedbackEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            app.preferences.setContinuityFeedbackEnabled(enabled)
-        }
+        savePreference { app.preferences.setContinuityFeedbackEnabled(enabled) }
     }
 
     fun setWeeklyGoals(sessionGoal: Int, minuteGoal: Int) {
-        viewModelScope.launch {
-            app.preferences.setWeeklyGoals(sessionGoal, minuteGoal)
-        }
+        savePreference { app.preferences.setWeeklyGoals(sessionGoal, minuteGoal) }
     }
 
-    fun saveGoogleProfile(
-        uniqueId: String,
-        email: String,
-        name: String,
-        photoUri: String?
-    ) {
-        viewModelScope.launch {
-            app.preferences.saveGoogleProfile(uniqueId, email, name, photoUri)
-        }
-    }
+    private val profileMutations = ProfileMutationCoordinator()
 
-    fun clearGoogleProfile() {
-        viewModelScope.launch { app.preferences.clearGoogleProfile() }
-    }
+    suspend fun linkGoogleProfile(activity: Activity, serverClientId: String) =
+        profileMutations.link(
+            signIn = { GoogleAccountManager(activity).signIn(serverClientId) },
+            save = { profile ->
+                app.preferences.saveGoogleProfile(
+                    profile.uniqueId, profile.email, profile.displayName, profile.photoUri
+                )
+            }
+        )
+
+    suspend fun unlinkGoogleProfile(activity: Activity) =
+        profileMutations.unlink(
+            clearCredential = { GoogleAccountManager(activity).signOut() },
+            clearLocal = { app.preferences.clearGoogleProfile() }
+        )
 
     fun purchasePro(activity: Activity) {
         app.monetization.purchasePro(activity)
