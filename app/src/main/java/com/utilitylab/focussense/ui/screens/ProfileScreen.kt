@@ -287,12 +287,7 @@ fun ProfileScreen(vm: MainViewModel) {
                 )
                 Switch(
                     checked = prefs.postureReminderEnabled,
-                    onCheckedChange = {
-                        vm.setPostureReminder(
-                            it,
-                            prefs.postureReminderMinutes
-                        )
-                    }
+                    onCheckedChange = vm::setPostureReminderEnabled
                 )
             }
             Row(
@@ -303,12 +298,7 @@ fun ProfileScreen(vm: MainViewModel) {
                     NeonPill(
                         text = "$minutes min",
                         selected = prefs.postureReminderMinutes == minutes,
-                        onClick = {
-                            vm.setPostureReminder(
-                                prefs.postureReminderEnabled,
-                                minutes
-                            )
-                        },
+                        onClick = { vm.setPostureReminderMinutes(minutes) },
                         modifier = Modifier.weight(1f),
                         accent = FocuSenseGreen
                     )
