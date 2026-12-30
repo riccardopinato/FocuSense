@@ -1,6 +1,7 @@
 package com.utilitylab.focussense.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -12,6 +13,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.focusSenseDataStore by preferencesDataStore(name = "focus_sense_preferences")
+
+private val postureReminderKey = intPreferencesKey("posture_reminder_minutes")
+private val postureEnabledKey = booleanPreferencesKey("posture_reminder_enabled")
+
+// A control writes only its own intent. DataStore serializes edits, so a
+// duration choice cannot restore a stale enabled flag (or vice versa).
+internal suspend fun DataStore<Preferences>.writePostureReminder(
+    enabled: Boolean? = null,
+    minutes: Int? = null
+) {
+    edit { prefs ->
+        if (enabled != null) prefs[postureEnabledKey] = enabled
+        if (minutes != null) prefs[postureReminderKey] = minutes.coerceIn(10, 120)
+    }
+}
 
 data class AppPreferences(
     val defaultSessionMinutes: Int = 50,
@@ -39,8 +55,6 @@ class UserPreferences(private val context: Context) {
         val focusDisplayEnabled = booleanPreferencesKey("focus_display_enabled")
         val onboardingComplete = booleanPreferencesKey("onboarding_complete")
         val premiumCached = booleanPreferencesKey("premium_cached")
-        val postureReminder = intPreferencesKey("posture_reminder_minutes")
-        val postureEnabled = booleanPreferencesKey("posture_reminder_enabled")
         val continuityFeedbackEnabled = booleanPreferencesKey("continuity_feedback_enabled")
         val weeklySessionGoal = intPreferencesKey("weekly_session_goal")
         val weeklyMinuteGoal = intPreferencesKey("weekly_minute_goal")
@@ -73,10 +87,15 @@ class UserPreferences(private val context: Context) {
     }
 
     suspend fun setPostureReminder(enabled: Boolean, minutes: Int) {
-        context.focusSenseDataStore.edit {
-            it[Keys.postureEnabled] = enabled
-            it[Keys.postureReminder] = minutes.coerceIn(10, 120)
-        }
+        context.focusSenseDataStore.writePostureReminder(enabled = enabled, minutes = minutes)
+    }
+
+    suspend fun setPostureReminderEnabled(enabled: Boolean) {
+        context.focusSenseDataStore.writePostureReminder(enabled = enabled)
+    }
+
+    suspend fun setPostureReminderMinutes(minutes: Int) {
+        context.focusSenseDataStore.writePostureReminder(minutes = minutes)
     }
 
     suspend fun setContinuityFeedbackEnabled(enabled: Boolean) {
@@ -114,8 +133,8 @@ class UserPreferences(private val context: Context) {
         focusDisplayEnabled = this[Keys.focusDisplayEnabled] ?: true,
         onboardingComplete = this[Keys.onboardingComplete] ?: false,
         premiumCached = this[Keys.premiumCached] ?: false,
-        postureReminderMinutes = this[Keys.postureReminder] ?: 30,
-        postureReminderEnabled = this[Keys.postureEnabled] ?: false,
+        postureReminderMinutes = this[postureReminderKey] ?: 30,
+        postureReminderEnabled = this[postureEnabledKey] ?: false,
         continuityFeedbackEnabled = this[Keys.continuityFeedbackEnabled] ?: false,
         weeklySessionGoal = this[Keys.weeklySessionGoal] ?: 5,
         weeklyMinuteGoal = this[Keys.weeklyMinuteGoal] ?: 150,

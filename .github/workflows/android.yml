@@ -144,13 +144,25 @@ jobs:
             echo "Offline state not yet confirmed";
             return 1;
             };
-            offline_ready=0;
-            for attempt in $(seq 1 30); do if offline_state; then offline_ready=1; break; fi; sleep 1; done;
-            test "$offline_ready" = 1;
+            wait_for_offline() {
+            local attempt;
+            for attempt in $(seq 1 30); do
+            if offline_state; then return 0; fi;
+            if [[ "$attempt" == 1 || "$attempt" == 10 || "$attempt" == 20 ]]; then
+            echo "Reassert Wi-Fi disabled (attempt $attempt)";
+            adb shell svc wifi disable;
+            fi;
+            sleep 1;
+            done;
+            return 1;
+            };
+            wait_for_offline;
             echo "Install exact debug and instrumentation APKs";
             adb install "$app_apk";
             adb install -t "$test_apk";
-            offline_state;
+            echo "Reassert Wi-Fi disabled after APK installs";
+            adb shell svc wifi disable;
+            wait_for_offline;
             adb shell pm list instrumentation | tr -d "\r" | grep -Fx "instrumentation:$runner (target=$package)";
             output="$(adb shell am instrument -w -e class "$test_class" "$runner")";
             printf "%s\n" "$output";

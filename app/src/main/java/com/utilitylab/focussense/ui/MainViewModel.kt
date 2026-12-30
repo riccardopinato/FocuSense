@@ -350,6 +350,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         savePreference { app.preferences.setPostureReminder(enabled, minutes) }
     }
 
+    fun setPostureReminderEnabled(enabled: Boolean) {
+        savePreference { app.preferences.setPostureReminderEnabled(enabled) }
+    }
+
+    fun setPostureReminderMinutes(minutes: Int) {
+        savePreference { app.preferences.setPostureReminderMinutes(minutes) }
+    }
+
     fun setContinuityFeedbackEnabled(enabled: Boolean) {
         savePreference { app.preferences.setContinuityFeedbackEnabled(enabled) }
     }
