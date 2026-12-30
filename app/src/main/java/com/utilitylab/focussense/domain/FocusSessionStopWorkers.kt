@@ -34,6 +34,23 @@ internal suspend fun runCriticalSessionWorker(
     }
 }
 
+/** Optional reminder delivery cannot crash the live focus timer. A failed
+ * platform post is not evidence that a reminder was posted. Fatal errors and
+ * coroutine cancellation are not converted into ordinary reminder failure.
+ */
+internal suspend fun postOptionalSessionReminder(post: () -> Unit): Boolean {
+    currentCoroutineContext().ensureActive()
+    return try {
+        post()
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        false
+    }
+}
+
 /** A calibration read is optional; ordinary read failure keeps the generic profile. */
 internal suspend fun loadOptionalSessionProfile(
     load: suspend () -> PersonalFocusProfile
