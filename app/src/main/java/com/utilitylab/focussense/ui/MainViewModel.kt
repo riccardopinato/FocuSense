@@ -20,6 +20,7 @@ import com.utilitylab.focussense.domain.EnvironmentMatch
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.GamificationEngine
 import com.utilitylab.focussense.domain.GamificationProgress
+import com.utilitylab.focussense.domain.HistoryReadRecovery
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
 import com.utilitylab.focussense.domain.PreferenceWriteErrors
@@ -50,11 +51,17 @@ import kotlinx.coroutines.launch
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FocusSenseApp
 
-    val sessions: StateFlow<List<FocusSessionEntity>> = app.repository.sessions.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        emptyList()
-    )
+    private val historyReadRecovery = HistoryReadRecovery()
+    val historyReadAvailability = historyReadRecovery.availability
+
+    val sessions: StateFlow<List<FocusSessionEntity>> =
+        historyReadRecovery.observe(app.repository.sessions).stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            emptyList()
+        )
+
+    fun retryHistoryRead() = historyReadRecovery.retry()
 
     val preferences: StateFlow<AppPreferences> = app.preferences.state.stateIn(
         viewModelScope,
@@ -308,6 +315,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun deleteCompletedSession(expected: FocusSessionEntity): Boolean {
+        // A stale list is not admission to a destructive operation. The DAO's
+        // existing exact completed-row identity check remains a separate gate.
+        if (!historyReadAvailability.value.isCurrent) return false
         val deleted = app.repository.deleteCompletedSession(expected)
         if (deleted) {
             if (detailRequests.invalidate(expected.id) || _selectedSession.value?.session?.id == expected.id) {

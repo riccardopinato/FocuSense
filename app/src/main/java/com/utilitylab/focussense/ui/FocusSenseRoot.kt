@@ -8,6 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +39,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.utilitylab.focussense.R
+import com.utilitylab.focussense.domain.HistoryReadAvailability
 import com.utilitylab.focussense.ui.components.FocuSenseBackdrop
 import com.utilitylab.focussense.ui.screens.AnalyticsScreen
 import com.utilitylab.focussense.ui.screens.BestConditionsScreen
@@ -79,6 +85,10 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
         return
     }
 
+    // Keep history's shared source subscribed while the main UI is visible,
+    // including before a genuine first emission permits data-dependent screens.
+    vm.sessions.collectAsStateWithLifecycle()
+    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
     val nav = rememberNavController()
     val activeSessionId by vm.activeSessionId.collectAsStateWithLifecycle()
     val backStack by nav.currentBackStackEntryAsState()
@@ -104,6 +114,38 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
         Scaffold(
             containerColor = Color.Transparent,
             contentColor = FocuSenseTextMuted,
+            topBar = {
+                // Keep active focus sessions unobstructed. On the result screen
+                // the same retry action is available if history is unavailable.
+                if (!historyAvailability.isCurrent && (route != "session" || activeSessionId == null)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            when (historyAvailability) {
+                                HistoryReadAvailability.UNAVAILABLE -> "Storico non disponibile. Nessun dato confermato."
+                                HistoryReadAvailability.STALE -> "Storico non aggiornato. Ultima lettura disponibile, dati forse incompleti."
+                                HistoryReadAvailability.REFRESHING -> "Aggiornamento storico. I dati mostrati risalgono all'ultima lettura."
+                                else -> "Lettura dello storico…"
+                            },
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        if (historyAvailability.failed) {
+                            TextButton(onClick = vm::retryHistoryRead) {
+                                Text("Riprova", color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                        }
+                    }
+                }
+            },
             bottomBar = {
                 if (route != "session") {
                     FocuSenseBottomBar(
@@ -131,17 +173,25 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
                     HomeScreen(vm) { nav.navigate("session") }
                 }
                 composable("analytics") {
-                    AnalyticsScreen(
-                        vm = vm,
-                        onOpenBestConditions = {
-                            nav.navigate("best_conditions")
-                        }
-                    )
+                    if (historyAvailability.hasEmission) {
+                        AnalyticsScreen(
+                            vm = vm,
+                            onOpenBestConditions = {
+                                nav.navigate("best_conditions")
+                            }
+                        )
+                    } else HistoryReadPlaceholder(historyAvailability)
                 }
-                composable("sanctuary") { SanctuaryScreen(vm) }
+                composable("sanctuary") {
+                    if (historyAvailability.hasEmission) SanctuaryScreen(vm)
+                    else HistoryReadPlaceholder(historyAvailability)
+                }
                 composable("history") { HistoryScreen(vm) }
                 composable("profile") { ProfileScreen(vm) }
-                composable("best_conditions") { BestConditionsScreen(vm) }
+                composable("best_conditions") {
+                    if (historyAvailability.hasEmission) BestConditionsScreen(vm)
+                    else HistoryReadPlaceholder(historyAvailability)
+                }
                 composable("session") {
                     SessionScreen(vm, activeSessionId) {
                         nav.popBackStack()
@@ -149,6 +199,17 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HistoryReadPlaceholder(availability: HistoryReadAvailability) {
+    Column(Modifier.fillMaxWidth().padding(18.dp)) {
+        Text(
+            if (availability.failed) "Riepilogo non disponibile. Riprova a leggere lo storico."
+            else "Lettura dello storico in corso…",
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
