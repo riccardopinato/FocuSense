@@ -23,6 +23,7 @@ import com.utilitylab.focussense.domain.FocusSessionStopClaim
 import com.utilitylab.focussense.domain.FocusSessionTiming
 import com.utilitylab.focussense.domain.cancelAndAwaitSessionWorkers
 import com.utilitylab.focussense.domain.runCriticalSessionWorker
+import com.utilitylab.focussense.domain.postOptionalSessionReminder
 import com.utilitylab.focussense.domain.loadOptionalSessionProfile
 import com.utilitylab.focussense.domain.mayPublishSessionProfile
 import com.utilitylab.focussense.domain.FocusSessionAdmission.StopDecision
@@ -256,10 +257,15 @@ class FocusSessionService : Service() {
         if (postureEnabled) {
             postureJob = scope.launch {
                 val delayMs = postureMinutes.coerceIn(10, 120) * 60_000L
-                while (isActive) {
+                while (isActive && !stopClaim.isClaimed()) {
                     delay(delayMs)
-                    postureReminderCount++
-                    showPostureReminder()
+                    // Serialize the optional notification with terminal claim.
+                    // A failed post is not a failed focus session or a reminder count.
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!stopClaim.isClaimed() && postOptionalSessionReminder(::showPostureReminder)) {
+                            postureReminderCount++
+                        }
+                    }
                 }
             }
         }

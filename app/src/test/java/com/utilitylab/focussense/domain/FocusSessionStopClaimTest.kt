@@ -217,6 +217,47 @@ class FocusSessionStopClaimTest {
     }
 
     @Test
+    fun failedOptionalReminderDoesNotInterruptTimerOrCountUnpostedReminder() = runBlocking {
+        var attempts = 0
+        var posted = 0
+        var timerTicks = 0
+        repeat(3) { attempt ->
+            if (postOptionalSessionReminder {
+                    attempts++
+                    if (attempt == 1) throw SecurityException("synthetic platform notification failure")
+                }) {
+                posted++
+            }
+            // The session worker continues its own normal progression.
+            timerTicks++
+        }
+        assertEquals(3, attempts)
+        assertEquals(2, posted)
+        assertEquals(3, timerTicks)
+    }
+
+    @Test
+    fun optionalReminderCancellationAndFatalFailureRemainTransparent() = runBlocking {
+        val cancellation = CancellationException("service stopping")
+        val fatal = AssertionError("fatal platform failure")
+        assertSame(cancellation, runCatching {
+            postOptionalSessionReminder { throw cancellation }
+        }.exceptionOrNull())
+        assertSame(fatal, runCatching {
+            postOptionalSessionReminder { throw fatal }
+        }.exceptionOrNull())
+
+        var postedAfterCancellation = false
+        val worker = launch {
+            coroutineContext[Job]!!.cancel()
+            postOptionalSessionReminder { postedAfterCancellation = true }
+        }
+        worker.join()
+        assertTrue(worker.isCancelled)
+        assertFalse(postedAfterCancellation)
+    }
+
+    @Test
     fun optionalProfileReadFailureKeepsGenericCalibration() = runBlocking {
         var profile = PersonalFocusProfile.generic()
         val loaded = loadOptionalSessionProfile {

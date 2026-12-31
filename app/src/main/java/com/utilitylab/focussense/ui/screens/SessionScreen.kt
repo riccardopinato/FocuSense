@@ -79,6 +79,7 @@ fun SessionScreen(
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val error by vm.sessionError.collectAsStateWithLifecycle()
     val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
     val admissionBusy by vm.sessionAdmissionBusy.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = context as? Activity
@@ -172,10 +173,13 @@ fun SessionScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "Finalizzo la sessione…",
+                        if (!admissionBusy && !historyAvailability.isCurrent) "Riepilogo non disponibile"
+                        else "Finalizzo la sessione…",
                         color = FocuSenseTextMuted
                     )
-                    if (sessionForRating.value == null && activeSessionId == null && !admissionBusy) {
+                    if (activeSessionId == null && !admissionBusy &&
+                        (sessionForRating.value == null || !historyAvailability.isCurrent)
+                    ) {
                         TextButton(onClick = close) { Text("Torna alla Home") }
                     }
                 }

@@ -29,7 +29,7 @@ android {
         applicationId = "com.utilitylab.focussense"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
+        versionCode = 12
         versionName = "1.0.0-rc1"
 
         manifestPlaceholders["ADMOB_APP_ID"] =

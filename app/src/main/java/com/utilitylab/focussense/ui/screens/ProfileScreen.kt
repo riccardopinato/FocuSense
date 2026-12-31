@@ -55,6 +55,7 @@ private fun profileMessage(outcome: Outcome): String = when (outcome) {
 fun ProfileScreen(vm: MainViewModel) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val profile by vm.personalProfile.collectAsStateWithLifecycle()
+    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = context as? Activity
@@ -198,7 +199,7 @@ fun ProfileScreen(vm: MainViewModel) {
             }
         }
 
-        CalibrationCard(profile)
+        if (historyAvailability.hasEmission) CalibrationCard(profile)
 
         NeonCard(
             modifier = Modifier.fillMaxWidth(),
