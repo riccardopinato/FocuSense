@@ -1,6 +1,6 @@
 package com.utilitylab.focussense.ui
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,7 +70,7 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
     val preferenceWriteError by vm.preferenceWriteError.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
     val activeSessionId by vm.activeSessionId.collectAsStateWithLifecycle()
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     LaunchedEffect(activity, monetization.mayRequestConsent, activeSessionId, snapshot.currentValue?.onboardingComplete) {
         if (activity != null && activeSessionId == null && snapshot.currentValue?.onboardingComplete == true && monetization.mayRequestConsent) vm.refreshConsent(activity)
     }
