@@ -12,8 +12,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        (application as FocusSenseApp).monetization.refreshConsent(this)
-
         setContent {
             FocusSenseTheme {
                 FocusSenseRoot()

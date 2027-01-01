@@ -26,6 +26,7 @@ import com.utilitylab.focussense.domain.FocusCoreStage
 import com.utilitylab.focussense.domain.SessionContext
 import com.utilitylab.focussense.domain.SessionTagCodec
 import com.utilitylab.focussense.domain.SessionStatus
+import com.utilitylab.focussense.data.AppPreferences
 import com.utilitylab.focussense.ui.MainViewModel
 import com.utilitylab.focussense.ui.components.AdaptiveBannerAd
 import com.utilitylab.focussense.ui.components.FocusCoreVisual
@@ -46,11 +47,11 @@ import com.utilitylab.focussense.ui.theme.FocuSenseText
 import com.utilitylab.focussense.ui.theme.FocuSenseTextMuted
 
 @Composable
-fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
+fun HomeScreen(vm: MainViewModel, prefs: AppPreferences, openSession: () -> Unit) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
-    val prefs by vm.preferences.collectAsStateWithLifecycle()
-    val progress by vm.gamificationProgress.collectAsStateWithLifecycle()
+    val boundProgress by vm.gamificationProgress.collectAsStateWithLifecycle()
+    val progress = boundProgress?.takeIf { it.preferences == prefs }?.progress
     val monetization by vm.monetization.collectAsStateWithLifecycle()
     val active by vm.activeSessionId.collectAsStateWithLifecycle()
     val admissionBusy by vm.sessionAdmissionBusy.collectAsStateWithLifecycle()
@@ -162,13 +163,13 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
             }
         }
 
-        if (historyAvailability.hasEmission) NeonCard(
+        if (historyAvailability.hasEmission && progress != null) NeonCard(
             modifier = Modifier.fillMaxWidth(),
             accent = FocuSenseGreen
         ) {
             NeonSectionHeader(
                 title = "Sanctuary",
-                subtitle = "${progress.totalCores} Core · livello ${progress.level.level}"
+                subtitle = progress?.let { "${it.totalCores} Core · livello ${it.level.level}" }
             )
             Text(
                 "Ogni sessione completata lascia un Core permanente. Più proteggi il focus, più raro sarà il risultato.",
@@ -196,10 +197,11 @@ fun HomeScreen(vm: MainViewModel, openSession: () -> Unit) {
 
         AdaptiveBannerAd(
             enabled = monetization.adsEnabled,
+            canLoad = vm::canRequestAdsNow,
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (!monetization.premium) {
+        if (monetization.isVerifiedFree) {
             Text(
                 "La sessione di focus non contiene pubblicità.",
                 style = MaterialTheme.typography.bodySmall,

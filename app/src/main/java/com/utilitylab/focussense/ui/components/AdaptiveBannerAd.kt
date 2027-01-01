@@ -20,9 +20,10 @@ import com.utilitylab.focussense.BuildConfig
 @Composable
 fun AdaptiveBannerAd(
     enabled: Boolean,
+    canLoad: () -> Boolean,
     modifier: Modifier = Modifier
 ) {
-    if (!enabled || BuildConfig.ADMOB_BANNER_ID.isBlank()) return
+    if (!enabled || !canLoad() || BuildConfig.ADMOB_BANNER_ID.isBlank()) return
 
     val context = LocalContext.current
     val widthDp = LocalConfiguration.current.screenWidthDp.coerceAtLeast(1)
@@ -30,12 +31,12 @@ fun AdaptiveBannerAd(
         AdSize.getLargeAnchoredAdaptiveBannerAdSize(context, widthDp)
     }
     val adView = remember(BuildConfig.ADMOB_BANNER_ID, adSize) {
-        AdView(context).apply {
+        if (!canLoad()) null else AdView(context).apply {
             adUnitId = BuildConfig.ADMOB_BANNER_ID
             setAdSize(adSize)
-            loadAd(AdRequest.Builder().build())
+            if (canLoad()) loadAd(AdRequest.Builder().build())
         }
-    }
+    } ?: return
 
     DisposableEffect(adView) {
         onDispose { adView.destroy() }
