@@ -24,6 +24,7 @@ import com.utilitylab.focussense.domain.HistoryReadRecovery
 import com.utilitylab.focussense.domain.LiveSensorSnapshot
 import com.utilitylab.focussense.domain.PersonalFocusProfile
 import com.utilitylab.focussense.domain.PreferenceWriteErrors
+import com.utilitylab.focussense.domain.PreferenceSnapshot
 import com.utilitylab.focussense.domain.ProfileMutationCoordinator
 import com.utilitylab.focussense.domain.ProfileRefreshRequests
 import com.utilitylab.focussense.domain.SessionContext
@@ -48,6 +49,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+data class PreferenceBoundProgress(val preferences: AppPreferences, val progress: GamificationProgress)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FocusSenseApp
 
@@ -63,11 +66,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryHistoryRead() = historyReadRecovery.retry()
 
-    val preferences: StateFlow<AppPreferences> = app.preferences.state.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        AppPreferences()
-    )
+    val preferences: StateFlow<PreferenceSnapshot<AppPreferences>> = app.preferenceSnapshot
+    fun retryPreferenceRead() = app.retryPreferenceRead()
 
     private val preferenceWriteErrors = PreferenceWriteErrors()
     val preferenceWriteError = preferenceWriteErrors.failed
@@ -108,13 +108,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.distinctUntilChanged()
 
-    val gamificationProgress: StateFlow<GamificationProgress> = combine(
+    val gamificationProgress: StateFlow<PreferenceBoundProgress?> = combine(
         sessions,
         personalProfile,
         preferences,
         continuityCalendar
-    ) { sessionList, profile, prefs, calendar ->
-        GamificationEngine.build(
+    ) { sessionList, profile, snapshot, calendar ->
+        val prefs = snapshot.currentValue ?: return@combine null
+        val progress = GamificationEngine.build(
             sessions = sessionList,
             profile = profile,
             goals = WeeklyGoalSettings(
@@ -124,10 +125,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             zoneId = calendar.zoneId,
             today = calendar.today
         )
+        PreferenceBoundProgress(prefs, progress)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
-        GamificationProgress()
+        null
     )
 
     val bestConditions: StateFlow<BestConditionsProfile> = sessions
@@ -219,14 +221,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startSession(
         context: Context,
-        minutes: Int = preferences.value.defaultSessionMinutes,
+        minutes: Int? = null,
         sessionContext: SessionContext = SessionContext.WORK,
         tags: List<String> = emptyList(),
-        strictness: FocusStrictness = preferences.value.defaultStrictness,
+        strictness: FocusStrictness? = null,
         onStarted: (Long) -> Unit = {}
     ) {
         if (activeSessionId.value != null) return
         viewModelScope.launch {
+            val p = preferences.value.currentValue ?: run {
+                SensorStateBus.publishError("Preferenze non disponibili. Riprova prima di avviare.")
+                return@launch
+            }
+            val plannedMinutes = minutes ?: p.defaultSessionMinutes
+            val admittedStrictness = strictness ?: p.defaultStrictness
             val admission = SensorStateBus.admission
             val ticket = admission.beginStart() ?: return@launch
             var id: Long? = null
@@ -239,20 +247,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.repository.recoverUnfinishedSessions()
                 app.repository.cleanupRawSamples()
                 val createdId = app.repository.createSession(
-                    plannedMinutes = minutes,
+                    plannedMinutes = plannedMinutes,
                     context = sessionContext,
                     tags = SessionTagCodec.normalize(tags),
-                    strictness = strictness
+                    strictness = admittedStrictness
                 )
                 id = createdId
-                val p = preferences.value
                 val intent = Intent(context, FocusSessionService::class.java).apply {
                     action = FocusSessionService.ACTION_START
                     putExtra(FocusSessionService.EXTRA_SESSION_ID, createdId)
                     putExtra(FocusSessionService.EXTRA_POSTURE_MINUTES, p.postureReminderMinutes)
                     putExtra(FocusSessionService.EXTRA_POSTURE_ENABLED, p.postureReminderEnabled)
-                    putExtra(FocusSessionService.EXTRA_PLANNED_MINUTES, minutes)
-                    putExtra(FocusSessionService.EXTRA_STRICTNESS, strictness.name)
+                    putExtra(FocusSessionService.EXTRA_PLANNED_MINUTES, plannedMinutes)
+                    putExtra(FocusSessionService.EXTRA_STRICTNESS, admittedStrictness.name)
                 }
                 check(admission.prepared(ticket, createdId))
                 checkNotNull(context.startForegroundService(intent))
@@ -335,7 +342,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun savePreference(write: suspend () -> Unit) {
-        viewModelScope.launch { preferenceWriteErrors.save(write) }
+        // Gate both caller admission and the deferred write. No automatic replay.
+        val admitted = preferences.value.currentValue != null
+        viewModelScope.launch {
+            preferenceWriteErrors.save {
+                check(admitted && preferences.value.currentValue != null) { "Preferences unavailable" }
+                write()
+            }
+        }
     }
 
     fun dismissPreferenceWriteError() = preferenceWriteErrors.dismiss()
@@ -378,21 +392,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val profileMutations = ProfileMutationCoordinator()
 
-    suspend fun linkGoogleProfile(activity: Activity, serverClientId: String) =
-        profileMutations.link(
-            signIn = { GoogleAccountManager(activity).signIn(serverClientId) },
+    suspend fun linkGoogleProfile(activity: Activity, serverClientId: String): ProfileMutationCoordinator.Outcome {
+        if (preferences.value.currentValue == null) return ProfileMutationCoordinator.Outcome.SIGN_IN_FAILED
+        return profileMutations.link(
+            signIn = {
+                check(preferences.value.currentValue != null) { "Preferences unavailable" }
+                GoogleAccountManager(activity).signIn(serverClientId)
+            },
             save = { profile ->
+                check(preferences.value.currentValue != null) { "Preferences unavailable" }
                 app.preferences.saveGoogleProfile(
                     profile.uniqueId, profile.email, profile.displayName, profile.photoUri
                 )
             }
         )
+    }
 
-    suspend fun unlinkGoogleProfile(activity: Activity) =
-        profileMutations.unlink(
+    suspend fun unlinkGoogleProfile(activity: Activity): ProfileMutationCoordinator.Outcome {
+        if (preferences.value.currentValue == null) return ProfileMutationCoordinator.Outcome.CLEAR_FAILED
+        return profileMutations.unlink(
             clearCredential = { GoogleAccountManager(activity).signOut() },
-            clearLocal = { app.preferences.clearGoogleProfile() }
+            clearLocal = {
+                check(preferences.value.currentValue != null) { "Preferences unavailable" }
+                app.preferences.clearGoogleProfile()
+            }
         )
+    }
+
+    fun canRequestAdsNow() = activeSessionId.value == null && app.monetization.canRequestAdsNow()
 
     fun purchasePro(activity: Activity) {
         app.monetization.purchasePro(activity)

@@ -26,6 +26,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.utilitylab.focussense.R
 import com.utilitylab.focussense.domain.FocusStrictness
 import com.utilitylab.focussense.domain.ProfileMutationCoordinator.Outcome
+import com.utilitylab.focussense.monetization.EntitlementTier
+import com.utilitylab.focussense.data.AppPreferences
 import com.utilitylab.focussense.ui.MainViewModel
 import com.utilitylab.focussense.ui.components.CalibrationCard
 import com.utilitylab.focussense.ui.components.NeonCard
@@ -52,8 +54,7 @@ private fun profileMessage(outcome: Outcome): String = when (outcome) {
 }
 
 @Composable
-fun ProfileScreen(vm: MainViewModel) {
-    val prefs by vm.preferences.collectAsStateWithLifecycle()
+fun ProfileScreen(vm: MainViewModel, prefs: AppPreferences) {
     val profile by vm.personalProfile.collectAsStateWithLifecycle()
     val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
     val monetization by vm.monetization.collectAsStateWithLifecycle()
@@ -83,29 +84,28 @@ fun ProfileScreen(vm: MainViewModel) {
             accent = FocuSenseGreen
         ) {
             NeonSectionHeader(
-                title = if (monetization.premium) {
-                    "FocuSense Pro"
-                } else {
-                    "FocuSense Free"
+                title = when (monetization.tier) {
+                    EntitlementTier.VERIFIED_PRO, EntitlementTier.CACHED_PRO -> "FocuSense Pro"
+                    EntitlementTier.VERIFIED_FREE -> "FocuSense Free"
+                    EntitlementTier.UNKNOWN -> "Piano non verificato"
                 },
-                subtitle = if (monetization.premium) {
-                    "Pro attivo · nessuna richiesta pubblicitaria"
-                } else {
-                    "Free con banner fuori dalle sessioni di focus"
+                subtitle = when (monetization.tier) {
+                    EntitlementTier.VERIFIED_PRO -> "Pro attivo · nessuna richiesta pubblicitaria"
+                    EntitlementTier.CACHED_PRO -> "Ultimo Pro confermato · verifica Play disponibile"
+                    EntitlementTier.VERIFIED_FREE -> "Free con banner fuori dalle sessioni di focus"
+                    EntitlementTier.UNKNOWN -> "Pubblicità e nuovi acquisti sospesi fino alla verifica"
                 }
             )
 
             if (monetization.premium) {
                 Text(
-                    "PRO ATTIVO",
+                    if (monetization.tier == EntitlementTier.VERIFIED_PRO) "PRO ATTIVO" else "PRO · VERIFICA IN ATTESA",
                     style = MaterialTheme.typography.titleMedium,
                     color = FocuSenseGreen
                 )
-            } else {
+            } else if (monetization.isVerifiedFree) {
                 Text(
-                    "Pro Lifetime${
-                        monetization.productPrice?.let { " · $it" } ?: ""
-                    }",
+                    "Pro Lifetime${monetization.productPrice?.let { " · $it" } ?: ""}",
                     color = FocuSenseText
                 )
                 Text(
@@ -115,17 +115,21 @@ fun ProfileScreen(vm: MainViewModel) {
                 NeonPrimaryButton(
                     text = "Passa a Pro",
                     subtitle = monetization.productPrice ?: "Acquisto una tantum",
-                    enabled = monetization.billingReady,
+                    enabled = monetization.purchaseAllowed,
                     onClick = {
                         if (activity != null) vm.purchasePro(activity)
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                NeonOutlineButton(
-                    text = "Ripristina acquisti",
-                    onClick = vm::restorePurchases,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            }
+            NeonOutlineButton(
+                text = "Ripristina acquisti",
+                onClick = vm::restorePurchases,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (monetization.persistenceWarning) {
+                Text("Verifica Play mantenuta; salvataggio locale del piano non confermato.",
+                    style = MaterialTheme.typography.bodySmall, color = FocuSenseTextMuted)
             }
 
             monetization.message?.let {

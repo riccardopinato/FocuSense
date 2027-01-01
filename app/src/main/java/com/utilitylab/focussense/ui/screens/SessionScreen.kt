@@ -76,7 +76,10 @@ fun SessionScreen(
 ) {
     val live by vm.live.collectAsStateWithLifecycle()
     val runtime by vm.runtime.collectAsStateWithLifecycle()
-    val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val snapshot by vm.preferences.collectAsStateWithLifecycle()
+    // A genuine last display preference survives temporary read failures.
+    // Unknown initial state uses the detailed display with Stop visible.
+    val focusDisplayEnabled = snapshot.value?.focusDisplayEnabled == true
     val error by vm.sessionError.collectAsStateWithLifecycle()
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
@@ -107,7 +110,7 @@ fun SessionScreen(
 
     FocusDisplayWindowEffect(
         activity = activity,
-        enabled = activeSessionId != null && prefs.focusDisplayEnabled
+        enabled = activeSessionId != null && focusDisplayEnabled
     )
 
     when {
@@ -140,7 +143,7 @@ fun SessionScreen(
             }
         }
 
-        activeSessionId != null && prefs.focusDisplayEnabled -> {
+        activeSessionId != null && focusDisplayEnabled -> {
             AmoledFocusDisplay(
                 runtime = runtime,
                 controlsVisible = controlsVisible.value,

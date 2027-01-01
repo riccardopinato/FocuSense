@@ -1,5 +1,6 @@
 package com.utilitylab.focussense.ui
 
+import android.app.Activity
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,6 +42,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.utilitylab.focussense.R
 import com.utilitylab.focussense.domain.HistoryReadAvailability
+import com.utilitylab.focussense.data.AppPreferences
+import com.utilitylab.focussense.domain.PreferenceSnapshot
+import com.utilitylab.focussense.domain.PreferenceStatus
 import com.utilitylab.focussense.ui.components.FocuSenseBackdrop
 import com.utilitylab.focussense.ui.screens.AnalyticsScreen
 import com.utilitylab.focussense.ui.screens.BestConditionsScreen
@@ -62,12 +67,26 @@ private data class Tab(
 
 @Composable
 fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
-    val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val snapshot by vm.preferences.collectAsStateWithLifecycle()
     val preferenceWriteError by vm.preferenceWriteError.collectAsStateWithLifecycle()
+    val monetization by vm.monetization.collectAsStateWithLifecycle()
+    val activeSessionId by vm.activeSessionId.collectAsStateWithLifecycle()
+    val activity = LocalContext.current as? Activity
+    LaunchedEffect(activity, monetization.mayRequestConsent, activeSessionId, snapshot.currentValue?.onboardingComplete) {
+        if (activity != null && activeSessionId == null && snapshot.currentValue?.onboardingComplete == true && monetization.mayRequestConsent) vm.refreshConsent(activity)
+    }
+
+    // Keep history's shared source subscribed while the main UI is visible,
+    // including before a genuine first emission permits data-dependent screens.
+    vm.sessions.collectAsStateWithLifecycle()
+    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
+    val nav = rememberNavController()
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
 
     // Also reachable before onboarding completes; never turn a failed write
     // into an apparent successful navigation or unrelated session failure.
-    if (preferenceWriteError) {
+    if (preferenceWriteError && activeSessionId == null && route != "session") {
         AlertDialog(
             onDismissRequest = vm::dismissPreferenceWriteError,
             title = { Text("Salvataggio non confermato") },
@@ -78,21 +97,6 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
         )
     }
 
-    if (!prefs.onboardingComplete) {
-        FocuSenseBackdrop {
-            OnboardingScreen(onDone = vm::completeOnboarding)
-        }
-        return
-    }
-
-    // Keep history's shared source subscribed while the main UI is visible,
-    // including before a genuine first emission permits data-dependent screens.
-    vm.sessions.collectAsStateWithLifecycle()
-    val historyAvailability by vm.historyReadAvailability.collectAsStateWithLifecycle()
-    val nav = rememberNavController()
-    val activeSessionId by vm.activeSessionId.collectAsStateWithLifecycle()
-    val backStack by nav.currentBackStackEntryAsState()
-    val route = backStack?.destination?.route
 
     LaunchedEffect(activeSessionId, route) {
         if (activeSessionId != null && route != "session") {
@@ -147,7 +151,7 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
                 }
             },
             bottomBar = {
-                if (route != "session") {
+                if (route != "session" && activeSessionId == null && snapshot.currentValue?.onboardingComplete == true) {
                     FocuSenseBottomBar(
                         tabs = tabs,
                         selectedRoute = route,
@@ -170,27 +174,34 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
                 modifier = Modifier.padding(padding)
             ) {
                 composable("home") {
-                    HomeScreen(vm) { nav.navigate("session") }
+                    PreferenceDestination(snapshot, vm) { prefs ->
+                        HomeScreen(vm, prefs) { nav.navigate("session") }
+                    }
                 }
                 composable("analytics") {
-                    if (historyAvailability.hasEmission) {
-                        AnalyticsScreen(
-                            vm = vm,
-                            onOpenBestConditions = {
-                                nav.navigate("best_conditions")
-                            }
-                        )
-                    } else HistoryReadPlaceholder(historyAvailability)
+                    PreferenceDestination(snapshot, vm) {
+                        if (historyAvailability.hasEmission) {
+                            AnalyticsScreen(vm = vm, onOpenBestConditions = { nav.navigate("best_conditions") })
+                        } else HistoryReadPlaceholder(historyAvailability)
+                    }
                 }
                 composable("sanctuary") {
-                    if (historyAvailability.hasEmission) SanctuaryScreen(vm)
-                    else HistoryReadPlaceholder(historyAvailability)
+                    PreferenceDestination(snapshot, vm) { prefs ->
+                        if (historyAvailability.hasEmission) SanctuaryScreen(vm, prefs)
+                        else HistoryReadPlaceholder(historyAvailability)
+                    }
                 }
-                composable("history") { HistoryScreen(vm) }
-                composable("profile") { ProfileScreen(vm) }
+                composable("history") {
+                    PreferenceDestination(snapshot, vm) { HistoryScreen(vm) }
+                }
+                composable("profile") {
+                    PreferenceDestination(snapshot, vm) { prefs -> ProfileScreen(vm, prefs) }
+                }
                 composable("best_conditions") {
-                    if (historyAvailability.hasEmission) BestConditionsScreen(vm)
-                    else HistoryReadPlaceholder(historyAvailability)
+                    PreferenceDestination(snapshot, vm) {
+                        if (historyAvailability.hasEmission) BestConditionsScreen(vm)
+                        else HistoryReadPlaceholder(historyAvailability)
+                    }
                 }
                 composable("session") {
                     SessionScreen(vm, activeSessionId) {
@@ -199,6 +210,36 @@ fun FocusSenseRoot(vm: MainViewModel = viewModel()) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PreferenceDestination(
+    snapshot: PreferenceSnapshot<AppPreferences>,
+    vm: MainViewModel,
+    content: @Composable (AppPreferences) -> Unit
+) {
+    val prefs = snapshot.currentValue
+    val monetization by vm.monetization.collectAsStateWithLifecycle()
+    when {
+        prefs == null -> Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Text("Preferenze non disponibili", color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                when {
+                    snapshot.corrupted -> "Lettura non riuscita. I dati non sono stati cancellati."
+                    snapshot.value != null -> "Ultima lettura non aggiornata. Le impostazioni e le nuove sessioni sono sospese."
+                    snapshot.status == PreferenceStatus.LOADING -> "Lettura delle impostazioni in corso…"
+                    snapshot.retryAfterMs != null -> "Nuovo tentativo di lettura in corso…"
+                    else -> "Verifica le impostazioni e riprova."
+                }, color = MaterialTheme.colorScheme.onSurface
+            )
+            if (snapshot.failed) TextButton(onClick = vm::retryPreferenceRead) { Text("Riprova") }
+            if (monetization.premium) Text("Pro mantenuto; verifica Play disponibile.")
+            if (monetization.persistenceWarning) Text("Salvataggio locale del piano non confermato.")
+            TextButton(onClick = vm::restorePurchases) { Text("Ripristina acquisti") }
+        }
+        !prefs.onboardingComplete -> OnboardingScreen(onDone = vm::completeOnboarding)
+        else -> content(prefs)
     }
 }
 
