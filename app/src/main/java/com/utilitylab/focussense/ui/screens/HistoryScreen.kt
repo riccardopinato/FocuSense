@@ -155,6 +155,7 @@ fun HistoryScreen(vm: MainViewModel) {
 
         AdaptiveBannerAd(
             enabled = monetization.adsEnabled,
+            canLoad = vm::canRequestAdsNow,
             modifier = Modifier.fillMaxWidth()
         )
 

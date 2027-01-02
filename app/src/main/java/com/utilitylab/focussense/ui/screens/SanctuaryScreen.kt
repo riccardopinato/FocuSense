@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.utilitylab.focussense.data.local.FocusSessionEntity
 import com.utilitylab.focussense.domain.FocusCoreStage
+import com.utilitylab.focussense.data.AppPreferences
 import com.utilitylab.focussense.ui.MainViewModel
 import com.utilitylab.focussense.ui.components.AdaptiveBannerAd
 import com.utilitylab.focussense.ui.components.BadgesGrid
@@ -44,10 +45,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun SanctuaryScreen(vm: MainViewModel) {
+fun SanctuaryScreen(vm: MainViewModel, prefs: AppPreferences) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
-    val progress by vm.gamificationProgress.collectAsStateWithLifecycle()
-    val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val boundProgress by vm.gamificationProgress.collectAsStateWithLifecycle()
+    val progress = boundProgress?.takeIf { it.preferences == prefs }?.progress
     val monetization by vm.monetization.collectAsStateWithLifecycle()
 
     var sessionGoal by remember(prefs.weeklySessionGoal) {
@@ -92,9 +93,9 @@ fun SanctuaryScreen(vm: MainViewModel) {
                 }
             }
         }
-        item { ProgressCard(progress, showContinuity = prefs.continuityFeedbackEnabled) }
-        if (prefs.continuityFeedbackEnabled) {
-            item { WeeklyGoalsCard(progress.weekly) }
+        progress?.let { current ->
+            item { ProgressCard(current, showContinuity = prefs.continuityFeedbackEnabled) }
+            if (prefs.continuityFeedbackEnabled) item { WeeklyGoalsCard(current.weekly) }
         }
 
         item {
@@ -136,6 +137,7 @@ fun SanctuaryScreen(vm: MainViewModel) {
         item {
             AdaptiveBannerAd(
                 enabled = monetization.adsEnabled,
+                canLoad = vm::canRequestAdsNow,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -190,12 +192,14 @@ fun SanctuaryScreen(vm: MainViewModel) {
             }
         }
 
-        item {
-            BadgesGrid(
-                unlocked = progress.unlockedBadges,
-                showContinuity = prefs.continuityFeedbackEnabled,
-                modifier = Modifier.fillMaxWidth()
-            )
+        progress?.let { current ->
+            item {
+                BadgesGrid(
+                    unlocked = current.unlockedBadges,
+                    showContinuity = prefs.continuityFeedbackEnabled,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
